@@ -8,135 +8,104 @@
 </head>
 <body>
 <div class="app">
-  <!-- ── Barra lateral ── -->
   <aside class="sidebar">
-    <div class="brand"><div class="brand-mark">M</div><span class="brand-name">MXP Suite</span></div>
-    <nav class="nav" id="nav">
-      <button data-page="download"><i class="i" style="--i:url(icons/download.png)"></i><span class="nav-label">Descargar</span></button>
-      <button data-page="transcribe"><i class="i" style="--i:url(icons/file-text.png)"></i><span class="nav-label">Transcribir</span><span class="badge">Nuevo</span></button>
-      <button data-page="convert"><i class="i" style="--i:url(icons/refresh.png)"></i><span class="nav-label">Convertir</span></button>
-      <button data-page="compress"><i class="i" style="--i:url(icons/arrows-minimize.png)"></i><span class="nav-label">Comprimir</span></button>
-      <button data-page="history"><i class="i" style="--i:url(icons/history.png)"></i><span class="nav-label">Historial</span></button>
+    <div class="brand"><img src="logo.png" alt="" width="44" height="44"><span class="wide">MXP Suite</span></div>
+    <nav class="nav" id="nav" aria-label="Secciones">
+      <button data-page="download" title="Descargar (Ctrl+1)"><span class="orb"><i class="i" style="--i:url(icons/download.png)"></i></span><span class="wide">Descargar</span></button>
+      <button data-page="transcribe" title="Transcribir (Ctrl+2)"><span class="orb"><i class="i" style="--i:url(icons/microphone.png)"></i></span><span class="wide">Transcribir</span></button>
+      <button data-page="convert" title="Convertir (Ctrl+3)"><span class="orb"><i class="i" style="--i:url(icons/refresh.png)"></i></span><span class="wide">Convertir</span></button>
+      <button data-page="compress" title="Comprimir (Ctrl+4)"><span class="orb"><i class="i" style="--i:url(icons/arrows-minimize.png)"></i></span><span class="wide">Comprimir</span></button>
+      <button data-page="history" title="Historial (Ctrl+5)"><span class="orb"><i class="i" style="--i:url(icons/history.png)"></i></span><span class="wide">Historial</span></button>
     </nav>
-    <div class="side-foot"><span id="version">v4.0.0</span><br>Local y gratis</div>
+    <div id="update-slot"></div>
+    <div class="side-foot wide"><span id="version"></span>Todo se procesa en tu PC</div>
   </aside>
 
-  <!-- ── Páginas ── -->
-  <main class="page">
-    <div id="tools-banner" class="banner" hidden></div>
+  <main class="page" tabindex="-1">
+    <div id="tools-banner" class="banner" role="alert" hidden></div>
 
-    <!-- Descargar -->
     <section data-page="download">
-      <h1>Descargar</h1>
-      <p class="sub">YouTube, TikTok, Instagram, Facebook, X y más de 1.000 sitios</p>
+      <header class="head"><div><h1>Descargar</h1><p>YouTube, TikTok, Instagram, Facebook, X y más de 1.000 sitios</p></div>
+        <button class="btn" id="open-folder"><i class="i sm" style="--i:url(icons/folder-open.png)"></i>Abrir carpeta</button></header>
 
-      <div class="row spread">
-        <div class="row"><span class="label">URL del video</span>
-          <button class="chip" id="multi-toggle"><i class="i sm" style="--i:url(icons/list.png)"></i>Varios videos</button></div>
-        <span class="platform" id="platform" hidden></span>
-      </div>
-
-      <div class="urlbar" id="single-url">
-        <div class="field">
-          <input class="input" id="url" placeholder="Pega aquí el enlace del video" spellcheck="false" autocomplete="off">
-          <button class="clear" id="url-clear" title="Borrar" hidden>✕</button>
+      <div class="card hero">
+        <div class="urlbar">
+          <div class="field">
+            <i class="i" style="--i:url(icons/link.png)"></i>
+            <textarea id="url" rows="1" placeholder="Pega un enlace, o varios (uno por línea)" aria-label="Enlaces" spellcheck="false" autocomplete="off"></textarea>
+            <button class="icon-btn" id="url-clear" aria-label="Borrar" title="Borrar" hidden><i class="i sm" style="--i:url(icons/x.png)"></i></button>
+          </div>
+          <button class="btn big" id="paste"><i class="i sm" style="--i:url(icons/clipboard.png)"></i>Pegar</button>
+          <button class="btn primary big" id="go"><i class="i sm" style="--i:url(icons/download.png)"></i><span>Descargar</span></button>
         </div>
-        <button class="btn" id="paste"><i class="i sm" style="--i:url(icons/clipboard.png)"></i>Pegar</button>
-        <button class="btn primary" id="go"><i class="i sm" style="--i:url(icons/download.png)"></i>Descargar</button>
-      </div>
-      <div id="multi-url" hidden>
-        <textarea class="input" id="urls" style="width:100%;margin-top:8px" placeholder="Un enlace por línea" spellcheck="false"></textarea>
-        <div class="row spread" style="margin-top:8px">
-          <span class="hint" id="multi-count">0 enlaces</span>
-          <button class="btn primary" id="go-multi"><i class="i sm" style="--i:url(icons/download.png)"></i>Descargar todos</button>
-        </div>
+        <button class="offer" id="offer" hidden></button>
+        <div class="preview" id="preview" aria-live="polite"></div>
       </div>
 
-      <div class="preview" id="preview">
-        <div class="thumb" id="thumb">Sin vista previa</div>
-        <div class="meta" id="meta"><div class="details">Pega un enlace para ver qué vas a descargar.</div></div>
+      <div class="card list-card" id="playlist" hidden>
+        <div class="row spread"><label class="check"><input type="checkbox" id="pl-all" checked><b id="pl-count"></b></label>
+          <input class="input slim" id="pl-filter" type="search" placeholder="Buscar en la lista" aria-label="Buscar en la lista"></div>
+        <div class="rows" id="pl-items"></div>
       </div>
 
-      <div class="modes">
-        <button class="mode" data-mode="video"><i class="i" style="--i:url(icons/movie.png)"></i><b>Video</b><span id="mode-video-detail">MP4 · 1080p</span></button>
-        <button class="mode" data-mode="audio"><i class="i" style="--i:url(icons/music.png)"></i><b>Audio</b><span id="mode-audio-detail">MP3 · 320k</span></button>
-        <button class="mode" data-mode="text"><i class="i" style="--i:url(icons/file-text.png)"></i><b>Texto</b><span>Transcribir a texto</span></button>
+      <div class="modes" id="modes" role="radiogroup" aria-label="Qué quieres obtener">
+        <button class="mode" role="radio" data-mode="video"><span class="orb"><i class="i" style="--i:url(icons/movie.png)"></i></span><b>Video</b><span id="mode-video"></span></button>
+        <button class="mode" role="radio" data-mode="audio"><span class="orb"><i class="i" style="--i:url(icons/music.png)"></i></span><b>Audio</b><span id="mode-audio"></span></button>
+        <button class="mode" role="radio" data-mode="text"><span class="orb"><i class="i" style="--i:url(icons/file-text.png)"></i></span><b>Texto</b><span>Lo que se dice, escrito</span></button>
       </div>
 
-      <div class="options">
-        <label id="opt-res"><span class="tiny-label">Resolución</span>
-          <select class="input" id="resolution">
-            <option value="">Máxima calidad</option><option value="2160">4K (2160p)</option><option value="1440">2K (1440p)</option>
-            <option value="1080">1080p Full HD</option><option value="720">720p HD</option><option value="480">480p</option><option value="360">360p</option>
-          </select></label>
-        <label id="opt-vfmt"><span class="tiny-label">Formato</span>
-          <select class="input" id="video-format"><option>MP4</option><option>MKV</option><option>WEBM</option><option>MOV</option></select></label>
-        <label id="opt-afmt" hidden><span class="tiny-label">Formato</span>
-          <select class="input" id="audio-format"><option>MP3</option><option>M4A</option><option>WAV</option><option>FLAC</option><option>OPUS</option></select></label>
-        <label id="opt-abr" hidden><span class="tiny-label">Calidad</span>
-          <select class="input" id="audio-bitrate"><option value="320">320 kbps</option><option value="256">256 kbps</option><option value="192">192 kbps</option><option value="128">128 kbps</option></select></label>
-      </div>
-
-      <div class="row spread" style="margin-top:16px">
-        <div class="row">
-          <button class="chip" data-panel="trim"><i class="i sm" style="--i:url(icons/cut.png)"></i>Recortar</button>
-          <button class="chip" data-panel="cookies"><i class="i sm" style="--i:url(icons/cookie.png)"></i>Cookies</button>
-          <button class="chip" data-panel="dest"><i class="i sm" style="--i:url(icons/folder.png)"></i>Destino</button>
-        </div>
-        <button class="link" id="open-folder">Abrir carpeta</button>
-      </div>
-
-      <div class="panel" data-panel="trim" hidden>
-        <div class="row">
-          <label><span class="tiny-label">Desde (mm:ss)</span><input class="input" id="trim-start" placeholder="0:00" style="width:110px;height:34px"></label>
-          <label><span class="tiny-label">Hasta (mm:ss)</span><input class="input" id="trim-end" placeholder="final" style="width:110px;height:34px"></label>
-        </div>
-        <p class="hint">Solo se descarga ese tramo, con el corte exacto. Vacío = el video entero.</p>
-      </div>
-      <div class="panel" data-panel="cookies" hidden>
-        <div class="row">
-          <label><span class="tiny-label">Usar la sesión de</span>
-            <select class="input" id="cookies-browser">
-              <option value="">Ninguno</option><option value="chrome">Chrome</option><option value="edge">Edge</option>
-              <option value="firefox">Firefox</option><option value="brave">Brave</option><option value="opera">Opera</option><option value="vivaldi">Vivaldi</option>
-            </select></label>
-          <button class="btn" id="cookies-file-btn" style="margin-top:16px">Archivo cookies.txt…</button>
-          <span class="hint" id="cookies-file" style="margin-top:16px"></span>
-        </div>
-        <p class="hint">Sirve para videos privados, con restricción de edad o cuando YouTube pide verificar que no eres un bot. Cierra el navegador antes de descargar.</p>
-      </div>
-      <div class="panel" data-panel="dest" hidden>
-        <div class="row">
-          <input class="input" id="out-dir" readonly style="flex:1;height:34px">
-          <button class="btn" id="out-dir-btn">Cambiar…</button>
-        </div>
+      <div class="card">
+        <div class="setting" data-for="video"><span>Calidad</span><div class="seg" id="quality"></div></div>
+        <div class="setting" data-for="video"><span>Formato</span><div class="seg" id="video-format"></div></div>
+        <div class="setting" data-for="audio"><span>Formato</span><div class="seg" id="audio-format"></div></div>
+        <div class="setting" data-for="audio" id="bitrate-row"><span>Calidad</span><div class="seg" id="audio-bitrate"></div></div>
+        <div class="setting" data-for="text"><span>Modelo e idioma</span><button class="btn" id="text-options">Elegir en Transcribir</button></div>
+        <div class="setting" data-for="video audio"><span>Guardar en</span><button class="btn path" id="out-dir"><i class="i sm" style="--i:url(icons/folder.png)"></i><span></span></button></div>
+        <details id="more">
+          <summary>Más opciones<i class="i sm" style="--i:url(icons/chevron-down.png)"></i></summary>
+          <div class="setting" data-for="video audio"><span>Solo un trozo<small>Vacío es el video entero</small></span>
+            <div class="row"><input class="input slim time" id="trim-start" placeholder="0:00" aria-label="Desde"><span class="dim">a</span><input class="input slim time" id="trim-end" placeholder="final" aria-label="Hasta"></div></div>
+          <div class="setting" data-for="video"><span>Subtítulos del video<small>Se guardan aparte, si los tiene</small></span>
+            <select class="input slim" id="subs"><option value="">No</option><option value="es.*">Español</option><option value="en.*">Inglés</option><option value="es.*,en.*">Español e inglés</option></select></div>
+          <label class="setting" data-for="video audio"><span>Quitar patrocinios<small>Solo YouTube, con los avisos de SponsorBlock</small></span><input type="checkbox" class="switch" id="sponsors"></label>
+          <label class="setting" data-for="video audio"><span>Un archivo por capítulo</span><input type="checkbox" class="switch" id="chapters"></label>
+          <div class="setting" id="session-row"><span>Usar mi sesión<small>Para videos privados o con edad. Firefox es el que mejor funciona.</small></span>
+            <div class="row"><select class="input slim" id="cookies-browser" aria-label="Navegador">
+              <option value="">Ninguna</option><option value="firefox">Firefox</option><option value="edge">Edge</option><option value="chrome">Chrome</option>
+              <option value="brave">Brave</option><option value="opera">Opera</option><option value="vivaldi">Vivaldi</option></select>
+              <button class="btn path" id="cookies-file"><span></span></button></div></div>
+        </details>
       </div>
     </section>
 
-    <!-- Transcribir / Convertir / Comprimir: se rellenan en sus fases -->
-    <section data-page="transcribe" hidden><h1>Transcribir</h1><p class="sub">Audio, video o enlace a texto, 100 % local</p><div class="panel" id="transcribe-root">Cargando…</div></section>
-    <section data-page="convert" hidden><h1>Convertir</h1><p class="sub">Video, audio e imágenes a otro formato</p><div class="panel" id="convert-root">Cargando…</div></section>
-    <section data-page="compress" hidden><h1>Comprimir</h1><p class="sub">Reduce el peso para WhatsApp, Discord o lo que necesites</p><div class="panel" id="compress-root">Cargando…</div></section>
+    <section data-page="transcribe" id="transcribe-root" hidden></section>
+    <section data-page="convert" hidden></section>
+    <section data-page="compress" hidden></section>
 
-    <!-- Historial -->
     <section data-page="history" hidden>
-      <div class="row spread"><div><h1>Historial</h1><p class="sub">Tus últimas 100 descargas</p></div>
-        <button class="btn" id="history-clear"><i class="i sm" style="--i:url(icons/trash.png)"></i>Borrar historial</button></div>
-      <div class="list" id="history-list"></div>
+      <header class="head"><div><h1>Historial</h1><p>Tus últimas 500 descargas</p></div>
+        <button class="btn" id="history-clear"><i class="i sm" style="--i:url(icons/trash.png)"></i>Borrar historial</button></header>
+      <div class="card list-card"><input class="input slim" id="history-search" type="search" placeholder="Buscar por título" aria-label="Buscar en el historial"><div class="rows" id="history-list"></div></div>
     </section>
   </main>
 
-  <!-- ── Cola ── -->
-  <aside class="queue">
-    <header>Cola <button class="link" id="queue-clear">Limpiar</button></header>
-    <div class="queue-list" id="queue">
-      <div class="empty" id="queue-empty"><i class="i lg" style="--i:url(icons/list.png)"></i><b>Nada en cola</b>Las descargas y transcripciones aparecerán aquí.</div>
+  <aside class="queue" aria-label="Cola">
+    <header><b>Cola</b><button class="link" id="queue-clear" hidden>Quitar terminados</button></header>
+    <div class="total" id="total" hidden>
+      <div class="ring" id="ring"><b></b></div>
+      <div><b id="total-title"></b><span id="total-detail"></span></div>
     </div>
+    <div class="queue-list" id="queue"></div>
+    <div class="empty" id="queue-empty"><span class="orb"><i class="i" style="--i:url(icons/list.png)"></i></span><b>Nada en cola</b>Lo que descargues, conviertas o transcribas aparece aquí.</div>
   </aside>
 </div>
-<div class="toast" id="toast" hidden></div>
+<div class="dropzone" id="dropzone" hidden><div><i class="i lg" style="--i:url(icons/upload.png)"></i><b>Suelta los archivos</b></div></div>
+<div class="toast" id="toast" role="status" hidden></div>
+<dialog id="ask"><p></p><div class="row"><button class="btn" value="no">Cancelar</button><button class="btn primary" value="yes"></button></div></dialog>
 <script src="app.js"></script>
+<script src="download.js"></script>
 <script src="transcribe.js"></script>
 <script src="tools.js"></script>
+<script src="start.js"></script>
 </body>
 </html>

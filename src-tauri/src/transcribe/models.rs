@@ -42,11 +42,11 @@ impl ModelInfo {
 pub const MODELS: &[ModelInfo] = &[
     ModelInfo { key: "nano", file: "cohere-transcribe-2-nano-q8_0.gguf", bytes: 504_498_240,
         sha256: "190d17c4cc5eb57cea55d4b8dae41ec1c033c6f7e8a7bd1efcd526d0cc4e9037",
-        name: "Rápido (Cohere 2 Nano)", description: "Recomendado: muy rápido y preciso en 14 idiomas",
+        name: "Rápido (Cohere 2 Nano)", description: "Muy rápido en cualquier PC, 14 idiomas",
         repo: "cstr/cohere-transcribe-2.0-nano-GGUF", family: Family::Cohere },
     ModelInfo { key: "cohere2", file: "cohere-transcribe-2-q4_k.gguf", bytes: 1_251_917_792,
         sha256: "1d20179c4e6a1025b88be8b688e0fd3889064d81e78ba035c5dc9d1e1a722960",
-        name: "Máxima calidad (Cohere 2)", description: "El más preciso; mejor con tarjeta gráfica u 8 GB de memoria",
+        name: "Máxima calidad (Cohere 2)", description: "El que menos se equivoca, 14 idiomas. Mejor con tarjeta gráfica",
         repo: "cstr/cohere-transcribe-2.0-GGUF", family: Family::Cohere },
     ModelInfo { key: "tiny", file: "ggml-tiny.bin", bytes: 77_691_713,
         sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",

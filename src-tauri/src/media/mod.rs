@@ -98,11 +98,13 @@ struct Probe {
     bytes: u64,
     video: String,
     audio: String,
+    /// Ancho entre alto, tal como se ve (contando si el móvil lo grabó girado).
+    aspect: f64,
 }
 
 fn probe(input: &Path) -> Result<Probe, String> {
     let mut cmd = Command::new(tools::path(Tool::Ffprobe)?);
-    cmd.args(["-v", "error", "-of", "json", "-show_entries", "format=duration,size:stream=codec_type,codec_name:stream_disposition=attached_pic"]).arg(input);
+    cmd.args(["-v", "error", "-of", "json", "-show_entries", "format=duration,size:stream=codec_type,codec_name,width,height:stream_disposition=attached_pic:stream_side_data=rotation"]).arg(input);
     let mut out = String::new();
     proc::run(&mut cmd, &Cancel::default(), &mut |l| {
         out.push_str(l);
@@ -110,18 +112,24 @@ fn probe(input: &Path) -> Result<Probe, String> {
     })?;
     let j: serde_json::Value = serde_json::from_str(&out).map_err(|_| "No se pudo leer el archivo: está dañado o no es compatible.")?;
     let num = |k: &str| j["format"][k].as_str().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
-    let codec = |kind: &str| {
+    let stream = |kind: &str| {
         j["streams"]
             .as_array()
             .into_iter()
             .flatten()
             // La carátula de un MP3 también es "video": no cuenta.
             .find(|s| s["codec_type"] == kind && s["disposition"]["attached_pic"] != 1)
-            .and_then(|s| s["codec_name"].as_str())
+            .cloned()
             .unwrap_or_default()
-            .to_string()
     };
-    Ok(Probe { duration: num("duration"), bytes: num("size") as u64, video: codec("video"), audio: codec("audio") })
+    let (v, a) = (stream("video"), stream("audio"));
+    let codec = |s: &serde_json::Value| s["codec_name"].as_str().unwrap_or_default().to_string();
+    let mut aspect = v["width"].as_f64().unwrap_or(16.0) / v["height"].as_f64().unwrap_or(9.0).max(1.0);
+    let rotated = v["side_data_list"].as_array().into_iter().flatten().filter_map(|d| d["rotation"].as_f64()).any(|r| r.abs() % 180.0 == 90.0);
+    if rotated {
+        aspect = 1.0 / aspect;
+    }
+    Ok(Probe { duration: num("duration"), bytes: num("size") as u64, video: codec(&v), audio: codec(&a), aspect })
 }
 
 /// La línea de ffmpeg que de verdad explica el fallo.
@@ -221,7 +229,7 @@ fn fits(container: &str, wanted: &str, video: &str, audio: &str) -> (bool, bool)
     }
 }
 
-fn subtitle_filter(j: &Job, id: &str, dir: &Path) -> Result<String, String> {
+fn subtitle_filter(j: &Job, id: &str, dir: &Path, aspect: f64) -> Result<String, String> {
     let mut t = library::open(id)?;
     // Si además se corta, los tiempos se cuentan desde el inicio del corte.
     let (from, to) = (j.start.unwrap_or(0.0), j.end.unwrap_or(f64::MAX));
@@ -237,10 +245,13 @@ fn subtitle_filter(j: &Job, id: &str, dir: &Path) -> Result<String, String> {
     export::export(&t, "srt", &dir.join("subs.srt"), Granularity::Subtitle, true)?;
     let st = &j.style;
     let size = match st.size.as_str() { "small" => 14, "large" => 24, _ => 18 };
-    let align = match st.position.as_str() { "top" => 8, "middle" => 5, _ => 2 };
+    // El tamaño va según el alto: en un vertical ocuparía media pantalla.
+    let size = size as f64 * aspect.min(1.0);
+    // force_style usa la numeración antigua de SSA: 6 arriba, 10 al centro.
+    let align = match st.position.as_str() { "top" => 6, "middle" => 10, _ => 2 };
     let color = if st.yellow { "&H0000E6FF" } else { "&H00FFFFFF" };
     let edge = if st.boxed { "BorderStyle=3,Outline=3,OutlineColour=&H60000000" } else { "BorderStyle=1,Outline=1.5,OutlineColour=&H00000000" };
-    Ok(format!("subtitles=subs.srt:force_style='FontName=Arial,Bold=1,Fontsize={size},Alignment={align},MarginV=20,PrimaryColour={color},Shadow=0,{edge}'"))
+    Ok(format!("subtitles=subs.srt:force_style='FontName=Arial,Bold=1,Fontsize={size:.1},Alignment={align},MarginV=20,PrimaryColour={color},Shadow=0,{edge}'"))
 }
 
 fn video(r: &mut Run, p: &Probe) -> Result<PathBuf, String> {
@@ -263,7 +274,7 @@ fn video(r: &mut Run, p: &Probe) -> Result<PathBuf, String> {
     let tmp = TempDir::new("subs")?;
     let mut filters = vec![];
     if let Some(id) = &j.subtitles {
-        filters.push(subtitle_filter(j, id, &tmp.0)?);
+        filters.push(subtitle_filter(j, id, &tmp.0, p.aspect)?);
         r.cwd = Some(tmp.0.clone());
     }
     let limit = j.target_mb.map(|mb| (mb * 1024.0 * 1024.0) as u64);
@@ -293,7 +304,10 @@ fn video(r: &mut Run, p: &Probe) -> Result<PathBuf, String> {
     if video_fits && small_enough && filters.is_empty() && j.level == "none" {
         let args = [r.input(), v(&["-c:v", "copy"]), audio_args.clone(), tail.clone(), v(&["-avoid_negative_ts", "make_zero"])].concat();
         match r.ffmpeg(&args, &out) {
-            Ok(()) => return Ok(out),
+            // Copiando solo se puede empezar en un fotograma clave, que puede
+            // caer varios segundos antes: si se nota, se recodifica ese trozo.
+            Ok(()) if j.start.is_none() || probe(&out)?.duration <= r.seconds + 0.3 => return Ok(out),
+            Ok(()) => {}
             Err(e) if e == CANCELLED => return Err(e),
             Err(e) => tracing::warn!("No se pudo copiar, se recodifica: {e}"),
         }
@@ -519,7 +533,9 @@ mod ffmpeg_tests {
         assert_eq!(go(&clip, serde_json::json!({"format": "mp4"})).file_name().unwrap(), "clip (2).mp4");
 
         let cut = go(&clip, serde_json::json!({"format": "mp4", "start": 2.0, "end": 5.0}));
-        assert!((probe(&cut).unwrap().duration - 3.0).abs() < 1.1, "{:?}", probe(&cut));
+        assert!((probe(&cut).unwrap().duration - 3.0).abs() < 0.3, "{:?}", probe(&cut));
+        let cut = go(&clip, serde_json::json!({"format": "mp4", "start": 2.5, "end": 5.5})); // lejos de un fotograma clave
+        assert!((probe(&cut).unwrap().duration - 3.0).abs() < 0.3, "{:?}", probe(&cut));
 
         for f in ["webm", "gif", "mp3", "mkv", "mp4 (hevc)"] {
             assert!(go(&clip, serde_json::json!({"format": f})).metadata().unwrap().len() > 1000, "{f}");

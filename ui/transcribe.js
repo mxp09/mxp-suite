@@ -1,205 +1,233 @@
-// Página Transcribir: origen, modelos, cola, editor de frases y exportación.
+// Página Transcribir: archivos, modelos, biblioteca, editor y exportación.
 'use strict';
 (() => {
-  const { invoke, esc, toast, queue, renderQueue, showPage, fmtTime } = window.MXP;
-  const T = window.__TAURI__;
+  const { T, invoke, esc, icon, name, fmtTime, fmtSize, toast, ask, settings } = MXP;
   const root = document.getElementById('transcribe-root');
-  root.classList.remove('panel');
+  const $ = (s) => root.querySelector(s);
 
-  const FORMATS = [['txt', 'Texto (TXT)'], ['docx', 'Word (DOCX)'], ['pdf', 'PDF'], ['srt', 'Subtítulos SRT'], ['vtt', 'Subtítulos VTT'],
-    ['md', 'Markdown'], ['html', 'HTML interactivo'], ['json', 'JSON'], ['csv', 'CSV (Excel)'], ['tsv', 'TSV'], ['lrc', 'Letras LRC']];
-  const SUBTITLE_FORMATS = ['srt', 'vtt', 'lrc'];
+  const FORMATS = [['txt', 'Texto (TXT)'], ['docx', 'Word (DOCX)'], ['pdf', 'PDF'], ['srt', 'Subtítulos SRT'], ['vtt', 'Subtítulos VTT'], ['md', 'Markdown'],
+    ['html', 'Página web (HTML)'], ['csv', 'Excel (CSV)'], ['tsv', 'TSV'], ['json', 'JSON'], ['lrc', 'Letra de canción (LRC)']];
+  const MEDIA = ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'wma', 'aiff', 'mp4', 'mkv', 'mov', 'webm', 'avi', 'wmv', 'm4v', 'mpg', 'mpeg', '3gp', 'ts', 'mts', 'flv'];
+  const VIDEO = MEDIA.slice(MEDIA.indexOf('mp4'));
+  const option = ([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`;
 
   root.innerHTML = `
-    <div class="urlbar" style="margin-top:0">
-      <div class="field"><input class="input" id="tr-source" placeholder="Arrastra aquí un audio o video, o pega un enlace" spellcheck="false"></div>
-      <button class="btn" id="tr-pick"><i class="i sm" style="--i:url(icons/folder-open.png)"></i>Elegir archivo</button>
-    </div>
-    <div class="options">
-      <label><span class="tiny-label">Modelo</span><select class="input" id="tr-model"></select></label>
-      <label><span class="tiny-label">Idioma</span><select class="input" id="tr-lang"></select></label>
-      <label><span class="tiny-label">Vocabulario (opcional)</span><input class="input" id="tr-prompt" placeholder="Nombres propios, marcas…" style="height:34px;width:220px"></label>
-      <label class="row" style="margin-top:16px;gap:6px"><input type="checkbox" id="tr-translate"> Traducir al inglés</label>
-    </div>
-    <div class="row spread" style="margin-top:16px">
-      <button class="chip" id="tr-models-toggle"><i class="i sm" style="--i:url(icons/cpu.png)"></i>Gestionar modelos</button>
-      <button class="btn primary" id="tr-go"><i class="i sm" style="--i:url(icons/microphone.png)"></i>Transcribir</button>
-    </div>
-    <div class="panel" id="tr-models" hidden></div>
-    <div id="tr-result" hidden>
-      <div class="row spread" style="margin-top:22px">
-        <div><div class="label" id="tr-title"></div><div class="hint" id="tr-meta"></div></div>
-        <button class="btn" id="tr-copy"><i class="i sm" style="--i:url(icons/copy.png)"></i>Copiar texto</button>
+    <div id="tr-home" class="contents">
+      <header class="head"><div><h1>Transcribir</h1><p id="tr-engine">De audio o video a texto, sin salir de tu PC</p></div>
+        <button class="btn" id="tr-models-toggle" aria-expanded="false">${icon('cpu')}Modelos</button></header>
+      <div class="card list-card" id="tr-models" hidden></div>
+      <div class="card hero">
+        <div class="drop"><span class="orb">${icon('upload', '')}</span><div class="grow"><b>Arrastra tus audios o videos</b><small>Todos los que quieras: se hacen uno tras otro y se guardan solos.</small></div>
+          <button class="btn" id="tr-pick">${icon('folder-open')}Elegir archivos</button></div>
+        <div class="files" id="tr-files"></div>
+        <div class="fields">
+          <label>Modelo<select class="input" id="tr-model"></select></label>
+          <label>Idioma<select class="input" id="tr-lang"></select></label>
+          <label data-whisper>Nombres propios o marcas<input class="input" id="tr-prompt" placeholder="Proel, MXP…"></label>
+          <label data-whisper class="check" style="display:flex"><input type="checkbox" class="switch" id="tr-translate">Traducir al inglés</label>
+        </div>
+        <div class="actions"><span class="dim" id="tr-hint"></span><button class="btn primary big" id="tr-go">${icon('microphone')}<span>Transcribir</span></button></div>
       </div>
-      <p class="hint">Puedes corregir cualquier frase: haz clic en ella y escribe. Lo que cambies se usa al exportar.</p>
-      <div class="editor" id="tr-editor"></div>
-      <div class="row" style="margin-top:12px;flex-wrap:wrap">
-        <select class="input" id="tr-format"></select>
-        <select class="input" id="tr-gran">
-          <option value="">Tiempos: automático</option><option value="paragraph">Por párrafo</option>
-          <option value="sentence">Por frase</option><option value="word">Por palabra</option><option value="subtitle">Por subtítulo</option>
-        </select>
-        <label class="row" style="gap:6px"><input type="checkbox" id="tr-stamps" checked> Con marcas de tiempo</label>
-        <button class="btn primary" id="tr-export"><i class="i sm" style="--i:url(icons/file-export.png)"></i>Exportar</button>
+      <div class="card list-card">
+        <div class="row spread"><b>Tus transcripciones</b><input class="input slim" id="tr-search" type="search" placeholder="Buscar en los textos" aria-label="Buscar en tus transcripciones"></div>
+        <div class="rows" id="tr-list"></div>
+      </div>
+    </div>
+    <div id="tr-view" class="contents" hidden>
+      <header class="head"><div class="grow"><button class="link" id="tr-back">Volver a tus transcripciones</button><h1 class="cut" id="tr-title"></h1><p id="tr-meta"></p></div>
+        <button class="btn" id="tr-copy">${icon('copy')}Copiar texto</button></header>
+      <div class="card"><small style="margin-bottom:10px">Haz clic en una frase para corregirla. Los cambios se guardan solos.</small><div class="editor" id="tr-editor"></div></div>
+      <div class="card">
+        <div class="setting stack"><span>Exportar como</span><div class="row wrap">
+          <select class="input slim" id="tr-format">${FORMATS.map(option).join('')}</select>
+          <select class="input slim" id="tr-gran" aria-label="Cómo se divide"><option value="">División automática</option><option value="paragraph">Por párrafo</option><option value="sentence">Por frase</option><option value="subtitle">Por subtítulo</option><option value="word">Por palabra</option></select>
+          <label class="check"><input type="checkbox" id="tr-stamps" checked>Tiempos</label>
+          <button class="btn primary" id="tr-export">${icon('file-export')}Exportar</button></div></div>
+        <div class="setting stack"><span>Poner los subtítulos en el video<small>Quedan fijos en la imagen, listos para redes</small></span><div class="row wrap">
+          <select class="input slim" id="sub-size" aria-label="Tamaño"><option value="small">Pequeños</option><option value="medium" selected>Medianos</option><option value="large">Grandes</option></select>
+          <select class="input slim" id="sub-pos" aria-label="Posición"><option value="bottom">Abajo</option><option value="middle">Al centro</option><option value="top">Arriba</option></select>
+          <select class="input slim" id="sub-look" aria-label="Estilo"><option value="">Blanco</option><option value="yellow">Amarillo</option><option value="boxed">Blanco con caja</option></select>
+          <button class="btn" id="sub-go">${icon('movie')}Elegir video</button></div></div>
       </div>
     </div>`;
-
-  const $ = (s) => root.querySelector(s);
-  $('#tr-format').innerHTML = FORMATS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('');
+  const showView = (on) => { $('#tr-view').hidden = !on; $('#tr-home').hidden = on; };
 
   // ── Modelos ──
-  let models = [];
-  const dl = {}; // key → { done, total }
-  const size = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.round(b / 1e6)} MB`);
+  let models = [], gpu = null;
+  const busy = {}; // clave → [bajado, total]
+  // Con gráfica, el grande tarda casi lo mismo y se equivoca menos.
+  const recommended = () => (gpu ? 'cohere2' : 'nano');
+  const chosen = () => models.find((m) => m.key === $('#tr-model').value);
 
   async function loadModels() {
     models = await invoke('models_list');
-    const installed = models.filter((m) => m.installed);
-    const sel = $('#tr-model');
-    const keep = sel.value || window.MXP.settings.transcribe_model || 'turbo-q5';
-    sel.innerHTML = installed.length
-      ? installed.map((m) => `<option value="${m.key}">${esc(m.name)}</option>`).join('')
-      : '<option value="">Ningún modelo descargado</option>';
-    if (installed.some((m) => m.key === keep)) sel.value = keep;
+    const ready = models.filter((m) => m.installed);
+    $('#tr-model').innerHTML = ready.map((m) => option([m.key, m.name])).join('') || '<option value="">Ninguno descargado</option>';
+    const best = [settings.transcribe_model, recommended(), 'cohere2', 'nano'].find((k) => ready.some((m) => m.key === k));
+    if (best) $('#tr-model').value = best;
     renderModels();
+    renderOptions();
   }
-
   function renderModels() {
-    $('#tr-models').innerHTML = `<div class="list">${models.map((m) => {
-      const d = dl[m.key];
-      const state = d ? `Descargando ${size(d.done)} de ${size(d.total || m.bytes)}` : m.installed ? 'Instalado' : size(m.bytes);
-      const action = d ? `<button class="btn" data-cancel="${m.key}">Cancelar</button>`
-        : m.installed ? `<button class="btn" data-del="${m.key}">Borrar</button>`
-          : `<button class="btn" data-get="${m.key}">Descargar</button>`;
-      return `<div class="item"><div class="grow"><div class="t">${esc(m.name)}${m.key === 'turbo-q5' ? ' <span class="tag">Recomendado</span>' : ''}</div>
-        <div class="d">${esc(m.description)} · ${esc(state)}</div></div>${action}</div>`;
-    }).join('')}</div>`;
+    $('#tr-models').innerHTML = `<div class="rows">${models.map((m) => `<div class="item"><div class="grow"><div>${esc(m.name)} ${m.key === recommended() ? '<span class="pill gold">Recomendado para tu PC</span>' : ''} ${m.installed ? '<span class="pill ok">Descargado</span>' : ''}</div><small>${esc(m.description)}</small></div>
+      ${busy[m.key] ? `<span class="dim">${Math.floor((busy[m.key][0] / (busy[m.key][1] || m.bytes)) * 100)} %</span><button class="btn" data-stop="${m.key}">Cancelar</button>`
+        : m.installed ? `<button class="btn" data-del="${m.key}">Borrar</button>` : `<button class="btn" data-get="${m.key}">Descargar, ${fmtSize(m.bytes)}</button>`}</div>`).join('')}</div>`;
   }
+  function renderOptions() {
+    const whisper = chosen()?.family === 'whisper';
+    root.querySelectorAll('[data-whisper]').forEach((el) => (el.style.display = whisper ? '' : 'none'));
+    $('#tr-hint').textContent = chosen() ? '' : 'La primera vez hay que bajar un modelo.';
+  }
+  function getModel(key) { busy[key] = [0, 0]; renderModels(); invoke('model_download', { key }); }
+  function toggleModels(open) { $('#tr-models').hidden = !open; $('#tr-models-toggle').setAttribute('aria-expanded', open); }
 
+  $('#tr-models-toggle').onclick = () => toggleModels($('#tr-models').hidden);
   $('#tr-models').onclick = async (e) => {
-    const b = e.target.closest('button');
-    if (!b) return;
-    if (b.dataset.get) { dl[b.dataset.get] = { done: 0, total: 0 }; renderModels(); invoke('model_download', { key: b.dataset.get }); }
-    if (b.dataset.cancel) invoke('model_cancel', { key: b.dataset.cancel });
-    if (b.dataset.del && confirm('¿Borrar este modelo? Podrás volver a descargarlo cuando quieras.')) {
-      await invoke('model_delete', { key: b.dataset.del });
-      loadModels();
-    }
+    const { get, stop, del } = e.target.dataset;
+    if (get) getModel(get);
+    if (stop) invoke('model_cancel', { key: stop });
+    if (del && (await ask('¿Borrar este modelo?\nPodrás volver a descargarlo cuando quieras.', 'Borrar modelo'))) { await invoke('model_delete', { key: del }).catch((x) => toast(String(x))); loadModels(); }
   };
   T.event.listen('model', ({ payload: m }) => {
-    if (m.status === 'downloading') dl[m.key] = { done: m.done, total: m.total };
-    else {
-      delete dl[m.key];
-      if (m.status === 'error') toast(`No se pudo descargar el modelo: ${m.error}`, 8000);
-      if (m.status === 'done') toast('Modelo listo para usar.');
-      loadModels();
-    }
-    renderModels();
+    if (m.status === 'downloading') { busy[m.key] = [m.done, m.total]; renderModels(); return; }
+    delete busy[m.key];
+    if (m.status === 'error') toast(`No se pudo descargar el modelo: ${m.error}`, 8000);
+    if (m.status === 'done') { settings.transcribe_model = m.key; toast('Modelo listo. Ya puedes transcribir.'); }
+    loadModels();
   });
-  $('#tr-models-toggle').onclick = () => {
-    const p = $('#tr-models');
-    p.hidden = !p.hidden;
-    $('#tr-models-toggle').classList.toggle('on', !p.hidden);
-  };
+  $('#tr-model').onchange = () => { settings.transcribe_model = $('#tr-model').value; MXP.saveSettings(); renderOptions(); };
+  $('#tr-lang').onchange = () => { settings.transcribe_language = $('#tr-lang').value; MXP.saveSettings(); };
 
   // ── Lanzar ──
-  async function transcribe(source) {
-    source = (source || '').trim();
-    if (!source) { toast('Elige un archivo o pega un enlace.'); return; }
-    const model = $('#tr-model').value;
-    if (!model) {
-      showPage('transcribe');
-      $('#tr-models').hidden = false;
-      toast('Descarga primero un modelo (el recomendado va bien en casi cualquier PC).', 6000);
-      return;
+  /** `items`: [{ source, title }]. Devuelve si se han añadido a la cola. */
+  async function transcribe(items) {
+    if (!chosen()) {
+      const m = models.find((x) => x.key === recommended());
+      MXP.showPage('transcribe');
+      if (Object.keys(busy).length) toast('El modelo aún se está descargando.');
+      else if (await ask(`Para transcribir hace falta un modelo.\n${m.name}: ${fmtSize(m.bytes)}, se baja una sola vez.`, 'Descargar modelo')) { toggleModels(true); getModel(m.key); }
+      return false;
     }
-    const s = window.MXP.settings;
-    s.transcribe_model = model;
-    s.transcribe_language = $('#tr-lang').value;
-    window.MXP.saveSettings();
-    const options = {
-      source, model, language: $('#tr-lang').value, translate: $('#tr-translate').checked, prompt: $('#tr-prompt').value,
-      cookies_browser: s.cookies_browser && s.cookies_browser !== 'ninguno' ? s.cookies_browser : null,
-      cookies_file: s.cookies_file || null,
-    };
-    const job = { kind: 'transcribe', state: 'running', percent: 0, title: source.split(/[\\/]/).pop(), message: 'Preparando…', options };
-    job.onView = () => { showPage('transcribe'); showResult(job); };
-    job.onRetry = () => start(job);
-    queue.push(job);
-    start(job);
+    const whisper = chosen().family === 'whisper';
+    await MXP.enqueue(items.map((i) => ({ title: i.title, task: {
+      type: 'transcribe', source: i.source, model: chosen().key, language: $('#tr-lang').value, session: MXP.session(),
+      prompt: whisper ? $('#tr-prompt').value : '', translate: whisper && $('#tr-translate').checked,
+    } })));
+    return true;
   }
 
-  async function start(job) {
-    job.state = 'running'; job.percent = 0; job.message = 'Preparando…';
-    renderQueue();
-    job.jobId = await invoke('transcribe_start', { options: job.options });
+  const files = [];
+  function addFiles(paths) {
+    const ok = paths.filter((p) => MEDIA.includes(p.split('.').pop().toLowerCase()));
+    if (ok.length < paths.length) toast(`${paths.length - ok.length} no son audio ni video y no se han añadido.`);
+    files.push(...ok.filter((p) => !files.includes(p)));
+    renderFiles();
   }
-
-  T.event.listen('transcribe', ({ payload: p }) => {
-    const job = queue.find((j) => j.kind === 'transcribe' && j.jobId === p.id);
-    if (!job) return;
-    job.percent = p.percent;
-    job.message = p.message;
-    if (p.status === 'done') {
-      Object.assign(job, { state: 'done', result: p, title: p.source || job.title });
-      window.MXP.notify('Transcripción lista', job.title);
-      if (!document.querySelector('section[data-page="transcribe"]').hidden) showResult(job);
-    } else if (p.status === 'error') {
-      Object.assign(job, { state: 'failed', error: { message: p.message, hint: '' } });
-    } else if (p.status === 'cancelled') job.state = 'cancelled';
-    renderQueue();
-  });
-
-  // ── Resultado y editor ──
-  let current = null;
-  function showResult(job) {
-    current = job;
-    const r = job.result;
-    $('#tr-result').hidden = false;
-    $('#tr-title').textContent = r.source;
-    $('#tr-meta').textContent = `Idioma: ${r.language} · ${fmtTime(r.duration)} · ${r.sentences.length} frases`;
-    $('#tr-editor').innerHTML = r.sentences.map((s, i) =>
-      `<div class="sent"><time>${esc(fmtTime(s.start))}</time><span contenteditable="plaintext-only" spellcheck="true" data-i="${i}">${esc(s.text)}</span></div>`).join('');
+  function renderFiles() {
+    $('#tr-files').innerHTML = files.map((f, i) => `<span class="file"><span class="cut">${esc(name(f))}</span><button class="icon-btn" data-i="${i}" aria-label="Quitar ${esc(name(f))}">${icon('x')}</button></span>`).join('');
+    $('#tr-go span').textContent = files.length > 1 ? `Transcribir ${files.length}` : 'Transcribir';
   }
-  const editedTexts = () => [...$('#tr-editor').querySelectorAll('[data-i]')].map((el) => el.textContent.replace(/\s+/g, ' ').trim());
+  $('#tr-files').onclick = (e) => { const b = e.target.closest('[data-i]'); if (b) { files.splice(b.dataset.i, 1); renderFiles(); } };
+  $('#tr-pick').onclick = async () => { const f = await T.dialog.open({ multiple: true, filters: [{ name: 'Audio y video', extensions: MEDIA }] }); if (f) addFiles(f); };
+  $('#tr-go').onclick = async () => {
+    if (!files.length) { toast('Elige primero algún archivo.'); return; }
+    if (await transcribe(files.map((f) => ({ source: f, title: name(f) })))) { files.length = 0; renderFiles(); }
+  };
+  addEventListener('mxp:drop', (e) => { if (e.detail.page === 'transcribe') { back(); addFiles(e.detail.paths); } });
 
-  $('#tr-copy').onclick = () => navigator.clipboard.writeText(editedTexts().join(' ')).then(() => toast('Texto copiado'));
+  // ── Biblioteca ──
+  let library = [];
+  async function loadLibrary() {
+    const q = $('#tr-search').value.trim();
+    const list = await invoke('library_list', { query: q });
+    if (q !== $('#tr-search').value.trim()) return; // ya se busca otra cosa
+    library = list;
+    $('#tr-list').innerHTML = list.map((m, i) => `<div class="item open"><button class="open-area grow" data-open="${i}"><div class="cut">${esc(m.title)}</div><small class="cut">${esc(m.date)}, ${fmtTime(m.duration)}. ${esc(m.text.slice(0, 140))}</small></button>
+      <button class="icon-btn" data-del="${i}" aria-label="Borrar ${esc(m.title)}" title="Borrar">${icon('trash')}</button></div>`).join('')
+      || `<div class="empty"><b>${q ? 'Sin resultados' : 'Aún no hay transcripciones'}</b>${q ? 'Prueba con otra palabra.' : 'Cada texto se guarda aquí al terminar, con tus correcciones.'}</div>`;
+  }
+  let searchTimer;
+  $('#tr-search').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(loadLibrary, 200); };
+  $('#tr-list').onclick = async (e) => {
+    const b = e.target.closest('button');
+    if (b?.dataset.open) open(library[b.dataset.open].id);
+    if (b?.dataset.del) {
+      const m = library[b.dataset.del];
+      if (await ask(`¿Borrar «${m.title}»?\nSe pierde el texto y tus correcciones. El audio original no se toca.`, 'Borrar')) { await invoke('library_delete', { ids: [m.id] }).catch((x) => toast(String(x))); loadLibrary(); }
+    }
+  };
+  addEventListener('mxp:transcript', loadLibrary);
+  addEventListener('mxp:open-transcript', (e) => open(e.detail));
+
+  // ── Editor ──
+  let current = null; // { id, title, sentences }
+  async function open(id) {
+    await savePending();
+    try {
+      const [sentences, all] = await Promise.all([invoke('library_open', { id }), invoke('library_list', { query: '' })]);
+      const meta = all.find((m) => m.id === id);
+      current = { id, title: meta.title, sentences };
+      $('#tr-title').textContent = meta.title;
+      $('#tr-meta').textContent = `${fmtTime(meta.duration)}, ${sentences.length} frases`;
+      $('#tr-editor').innerHTML = sentences.map((s, i) => `<div class="sent"><time>${fmtTime(s.start)}</time><span contenteditable="plaintext-only" spellcheck="true" data-i="${i}">${esc(s.text)}</span></div>`).join('')
+        || '<span class="dim">No se oye a nadie hablar en este archivo.</span>';
+      MXP.showPage('transcribe');
+      showView(true);
+      document.querySelector('.page').scrollTop = 0;
+    } catch (e) { toast(typeof e === 'string' ? e : 'Esa transcripción ya no está en tu biblioteca.'); }
+  }
+  async function back() { await savePending(); current = null; showView(false); loadLibrary(); }
+  $('#tr-back').onclick = back;
+
+  const pending = new Map(); // frase → texto, a la espera de guardarse
+  let editTimer;
+  function savePending() {
+    clearTimeout(editTimer);
+    const work = [...pending].map(([sentence, text]) => {
+      current.sentences[sentence].text = text;
+      return invoke('library_edit', { id: current.id, sentence, text });
+    });
+    pending.clear();
+    return Promise.all(work).catch((e) => toast(`No se pudo guardar la corrección: ${e}`, 8000));
+  }
+  $('#tr-editor').oninput = (e) => {
+    pending.set(Number(e.target.dataset.i), e.target.textContent.replace(/\s+/g, ' ').trim());
+    clearTimeout(editTimer);
+    editTimer = setTimeout(savePending, 600);
+  };
+  $('#tr-editor').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } };
+
+  $('#tr-copy').onclick = async () => { await savePending(); await navigator.clipboard.writeText(current.sentences.map((s) => s.text).join(' ')); toast('Texto copiado.'); };
   $('#tr-format').onchange = () => { $('#tr-gran').value = ''; };
   $('#tr-export').onclick = async () => {
-    if (!current) return;
-    const fmt = $('#tr-format').value;
-    const base = (current.result.source || 'transcripción').replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]/g, '_');
-    const path = await T.dialog.save({ defaultPath: `${base}.${fmt}`, filters: [{ name: fmt.toUpperCase(), extensions: [fmt] }] });
+    await savePending();
+    const format = $('#tr-format').value;
+    const base = current.title.replace(/\.[a-z0-9]{2,4}$/i, '').replace(/[\\/:*?"<>|]/g, '_');
+    const path = await T.dialog.save({ defaultPath: `${base}.${format}`, filters: [{ name: format.toUpperCase(), extensions: [format] }] });
     if (!path) return;
     try {
-      await invoke('transcribe_export', {
-        id: current.jobId, format: fmt, path,
-        granularity: $('#tr-gran').value || null,
-        stamps: SUBTITLE_FORMATS.includes(fmt) || $('#tr-stamps').checked,
-        edits: editedTexts(),
-      });
+      await invoke('library_export', { ids: [current.id], format, path, granularity: $('#tr-gran').value || null, stamps: ['srt', 'vtt', 'lrc'].includes(format) || $('#tr-stamps').checked });
       toast('Exportado.');
-      T.opener.revealItemInDir(path).catch(() => {});
+      MXP.reveal(path);
     } catch (e) { toast(`No se pudo exportar: ${e}`, 8000); }
   };
-
-  // ── Origen: botón, arrastrar y soltar ──
-  $('#tr-pick').onclick = async () => {
-    const f = await T.dialog.open({ filters: [{ name: 'Audio y video', extensions: ['mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'wma', 'mp4', 'mkv', 'mov', 'webm', 'avi', 'wmv', 'm4v', 'mpg', 'mpeg', '3gp'] }] });
-    if (f) $('#tr-source').value = f;
+  $('#sub-go').onclick = async () => {
+    await savePending();
+    const input = await T.dialog.open({ filters: [{ name: 'Video', extensions: VIDEO }] });
+    if (!input) return;
+    const look = $('#sub-look').value;
+    await MXP.enqueue([{ title: `${name(input)} con subtítulos`, task: { type: 'media', input, format: 'mp4', subtitles: current.id,
+      style: { size: $('#sub-size').value, position: $('#sub-pos').value, yellow: look === 'yellow', boxed: look === 'boxed' } } }]);
+    toast('Añadido a la cola.');
   };
-  $('#tr-go').onclick = () => transcribe($('#tr-source').value);
-  window.addEventListener('mxp:drop', (e) => {
-    if (!document.querySelector('section[data-page="transcribe"]').hidden) $('#tr-source').value = e.detail[0];
+
+  MXP.transcribe = transcribe;
+  addEventListener('mxp:ready', async () => {
+    $('#tr-lang').innerHTML = (await invoke('transcribe_languages')).map(option).join('');
+    $('#tr-lang').value = settings.transcribe_language || 'auto';
+    await loadModels();
+    loadLibrary();
+    gpu = await invoke('transcribe_gpu');
+    if (gpu) { $('#tr-engine').textContent = `En tu PC, con la gráfica ${gpu}`; loadModels(); }
   });
-
-  window.MXP.transcribe = (src) => { showPage('transcribe'); transcribe(src); };
-
-  // ── Arranque ──
-  (async () => {
-    const langs = await invoke('transcribe_languages');
-    $('#tr-lang').innerHTML = langs.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('');
-    $('#tr-lang').value = window.MXP.settings.transcribe_language || 'auto';
-    loadModels();
-  })();
 })();

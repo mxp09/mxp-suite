@@ -30,7 +30,8 @@ if (shot > 0) {
   ws.close();
   process.exit(0);
 }
-const scenario = readFileSync(process.argv[2], 'utf8');
+// %DIR% en un escenario = la carpeta de MXP_TEST_DIR.
+const scenario = readFileSync(process.argv[2], 'utf8').replaceAll('%DIR%', (process.env.MXP_TEST_DIR || '').replaceAll('\\', '/'));
 const out = await evaluate(scenario);
 console.log(typeof out === 'string' ? out : JSON.stringify(out, null, 2));
 ws.close();

@@ -84,16 +84,17 @@ pub fn history_clear() {
     store::clear_history()
 }
 
-/// Abre un resultado con su programa. Solo multimedia y documentos: la
+/// Abre un resultado con su programa, o una carpeta. Solo multimedia y documentos: la
 /// interfaz nunca puede usar esto para ejecutar un programa.
 #[tauri::command]
 pub fn open_file(app: AppHandle, path: PathBuf) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     let ext = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-    if media::media_type(&path).is_none() && !export::FORMATS.contains(&ext.as_str()) {
+    let folder = path.is_dir();
+    if !folder && media::media_type(&path).is_none() && !export::FORMATS.contains(&ext.as_str()) {
         return Err("Ese tipo de archivo no se abre desde aquí.".into());
     }
-    if !path.is_file() {
+    if !folder && !path.is_file() {
         return Err("El archivo ya no está en su sitio.".into());
     }
     app.opener().open_path(path.display().to_string(), None::<&str>).map_err(|e| e.to_string())

@@ -7,17 +7,7 @@
     "dialog:allow-open",
     "dialog:allow-save",
     "clipboard-manager:allow-read-text",
-    "opener:allow-open-path",
     "opener:allow-reveal-item-in-dir",
-    "opener:allow-open-url",
-    "notification:default",
-    {
-      "identifier": "opener:allow-open-path",
-      "allow": [{ "path": "**" }]
-    },
-    {
-      "identifier": "opener:allow-reveal-item-in-dir",
-      "allow": [{ "path": "**" }]
-    }
+    "notification:default"
   ]
 }
