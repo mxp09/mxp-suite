@@ -64,8 +64,17 @@ if ($Scenario -eq "accents") {
 }
 
 $t0 = Get-Date
-$p = Start-Process $setup.FullName -ArgumentList $args -Wait -PassThru
-Note "instalación nueva (código, 0 = bien)" $p.ExitCode
+if ($Scenario -eq "nowebview") {
+    # Sin permisos de administrador, como en un PC normal: elevado, Microsoft lo
+    # instala en Archivos de programa, que en el Sandbox no se puede escribir.
+    "`"$($setup.FullName)`" $($args -join ' ')`r`necho %errorlevel%> `"$Out\codigo.txt`"" | Set-Content "$env:PUBLIC\i.cmd"
+    Start-Process runas.exe "/trustlevel:0x20000 `"cmd /c $env:PUBLIC\i.cmd`"" -Wait
+    while (-not (Test-Path "$Out\codigo.txt") -and (Get-Date) -lt $t0.AddMinutes(8)) { Start-Sleep 2 }
+    Note "instalación nueva (código, 0 = bien)" (Get-Content "$Out\codigo.txt")
+} else {
+    $p = Start-Process $setup.FullName -ArgumentList $args -Wait -PassThru
+    Note "instalación nueva (código, 0 = bien)" $p.ExitCode
+}
 Note "instalación nueva (segundos)" ([int]((Get-Date) - $t0).TotalSeconds)
 
 $key = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F2A6C41-3D7E-4B92-A5C8-1E9D4F7B2A63}_is1" -ErrorAction SilentlyContinue
