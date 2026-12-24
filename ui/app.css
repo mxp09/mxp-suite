@@ -109,7 +109,7 @@ input[type=checkbox] { accent-color: var(--gold); width: 16px; height: 16px; mar
 .setting.stack:first-child { padding-top: 0; }
 .setting.stack:last-child { padding-bottom: 0; }
 [data-targets] { border-bottom: 1px solid var(--line); }
-.setting + .setting, details { border-top: 1px solid var(--line); }
+.setting:not([hidden]) ~ .setting, details { border-top: 1px solid var(--line); }
 summary { display: flex; align-items: center; gap: 6px; padding: 13px 0 3px; color: var(--dim); cursor: pointer; list-style: none; }
 summary:hover { color: var(--gold); }
 details[open] summary { padding-bottom: 10px; }
