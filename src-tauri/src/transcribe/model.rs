@@ -57,7 +57,7 @@ pub enum Granularity {
     Subtitle,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Transcript {
     pub words: Vec<Word>,
     pub language: String,
@@ -67,7 +67,7 @@ pub struct Transcript {
     pub audio_path: Option<String>,
     pub duration: f64,
     /// Ediciones frase a frase (índice de frase → texto).
-    #[serde(skip)]
+    #[serde(default)]
     pub edits: Vec<Option<String>>,
 }
 
@@ -141,22 +141,14 @@ impl Transcript {
         }
     }
 
-    /// Aplica textos editados frase a frase. Falso si no cuadra el número.
-    pub fn apply_edits(&mut self, texts: &[String]) -> bool {
-        self.edits.clear();
-        let sentences = self.sentences();
-        if texts.len() != sentences.len() {
-            return false;
-        }
-        self.edits = sentences
-            .iter()
-            .zip(texts)
-            .map(|(s, t)| {
-                let t = t.trim();
-                (t != s.text()).then(|| t.to_string())
-            })
-            .collect();
-        true
+    /// Cambia el texto de una frase. Dejarla como estaba quita la corrección.
+    pub fn edit(&mut self, sentence: usize, text: &str) -> Result<(), String> {
+        self.edits.resize(self.edits.len().max(sentence + 1), None);
+        self.edits[sentence] = None;
+        let original = self.sentences().get(sentence).ok_or("Esa frase no existe.")?.text();
+        let text = text.trim();
+        self.edits[sentence] = (text != original).then(|| text.to_string());
+        Ok(())
     }
 }
 
@@ -208,10 +200,12 @@ pub(crate) mod tests {
     #[test]
     fn edits_apply_and_flow_to_paragraphs() {
         let mut t = sample();
-        assert!(t.apply_edits(&["Hola, mundo.".into(), "Esto sigue".into(), "Tras pausa.".into()]));
+        t.edit(0, "Hola, mundo.").unwrap();
         assert_eq!(t.sentences()[0].text(), "Hola, mundo.");
         assert!(t.paragraphs()[0].text().starts_with("Hola, mundo."));
-        assert!(!t.apply_edits(&["solo una".into()]));
+        t.edit(0, " Hola mundo. ").unwrap();
+        assert_eq!(t.edits[0], None);
+        assert!(t.edit(7, "x").is_err());
     }
 
     #[test]

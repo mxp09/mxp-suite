@@ -1,16 +1,23 @@
-//! Modelos de Whisper: catálogo, cuáles hay en disco y descarga verificada.
-//! Mismo catálogo y misma carpeta que la 3.x: los modelos ya bajados sirven.
+//! Modelos de transcripción: catálogo, cuáles hay en disco y descarga verificada.
+//! Misma carpeta que la 3.x y la 4.x: los modelos de Whisper ya bajados sirven.
 
-use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
-use crate::paths;
+use crate::proc::Cancel;
+use crate::{net, paths};
 
-const HF_BASE: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/";
+/// Idiomas de Cohere Transcribe 2. Para el resto está Whisper.
+const COHERE_LANGUAGES: &[&str] = &["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"];
+const WHISPER_REPO: &str = "ggerganov/whisper.cpp";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Family {
+    Cohere,
+    Whisper,
+}
 
 #[derive(Clone, Copy, Serialize)]
 pub struct ModelInfo {
@@ -21,33 +28,55 @@ pub struct ModelInfo {
     pub sha256: &'static str,
     pub name: &'static str,
     pub description: &'static str,
+    #[serde(skip)]
+    pub repo: &'static str,
+    pub family: Family,
+}
+
+impl ModelInfo {
+    pub fn supports(&self, language: &str) -> bool {
+        self.family == Family::Whisper || language == "auto" || COHERE_LANGUAGES.contains(&language)
+    }
 }
 
 pub const MODELS: &[ModelInfo] = &[
+    ModelInfo { key: "nano", file: "cohere-transcribe-2-nano-q8_0.gguf", bytes: 504_498_240,
+        sha256: "190d17c4cc5eb57cea55d4b8dae41ec1c033c6f7e8a7bd1efcd526d0cc4e9037",
+        name: "Rápido (Cohere 2 Nano)", description: "Recomendado: muy rápido y preciso en 14 idiomas",
+        repo: "cstr/cohere-transcribe-2.0-nano-GGUF", family: Family::Cohere },
+    ModelInfo { key: "cohere2", file: "cohere-transcribe-2-q4_k.gguf", bytes: 1_251_917_792,
+        sha256: "1d20179c4e6a1025b88be8b688e0fd3889064d81e78ba035c5dc9d1e1a722960",
+        name: "Máxima calidad (Cohere 2)", description: "El más preciso; mejor con tarjeta gráfica u 8 GB de memoria",
+        repo: "cstr/cohere-transcribe-2.0-GGUF", family: Family::Cohere },
     ModelInfo { key: "tiny", file: "ggml-tiny.bin", bytes: 77_691_713,
         sha256: "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
-        name: "Tiny", description: "Pruebas o PCs muy lentos (poca precisión)" },
+        name: "Whisper Tiny", description: "Pruebas o PCs muy lentos (poca precisión)",
+        repo: WHISPER_REPO, family: Family::Whisper },
     ModelInfo { key: "base", file: "ggml-base.bin", bytes: 147_951_465,
         sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
-        name: "Base", description: "Rápido, voz clara y notas" },
+        name: "Whisper Base", description: "Rápido, voz clara y notas",
+        repo: WHISPER_REPO, family: Family::Whisper },
     ModelInfo { key: "small", file: "ggml-small.bin", bytes: 487_601_967,
         sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
-        name: "Small", description: "Equilibrado" },
+        name: "Whisper Small", description: "Equilibrado",
+        repo: WHISPER_REPO, family: Family::Whisper },
     ModelInfo { key: "turbo-q5", file: "ggml-large-v3-turbo-q5_0.bin", bytes: 574_041_195,
         sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
-        name: "Large-v3-turbo comprimido", description: "Recomendado: casi la máxima precisión, rápido en CPU" },
+        name: "Whisper turbo comprimido", description: "Para idiomas que los de arriba no tienen",
+        repo: WHISPER_REPO, family: Family::Whisper },
     ModelInfo { key: "medium", file: "ggml-medium.bin", bytes: 1_533_763_059,
         sha256: "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208",
-        name: "Medium", description: "Alta precisión, más lento (pesado)" },
+        name: "Whisper Medium", description: "Alta precisión, más lento (pesado)",
+        repo: WHISPER_REPO, family: Family::Whisper },
     ModelInfo { key: "turbo", file: "ggml-large-v3-turbo.bin", bytes: 1_624_555_275,
         sha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
-        name: "Large-v3-turbo", description: "Precisión máxima a buena velocidad (pesado)" },
+        name: "Whisper turbo", description: "Precisión máxima a buena velocidad (pesado)",
+        repo: WHISPER_REPO, family: Family::Whisper },
     ModelInfo { key: "large", file: "ggml-large-v3.bin", bytes: 3_095_033_483,
         sha256: "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2",
-        name: "Large-v3", description: "Precisión máxima, el más lento (pesado)" },
+        name: "Whisper Large-v3", description: "Precisión máxima, el más lento (pesado)",
+        repo: WHISPER_REPO, family: Family::Whisper },
 ];
-
-pub const DEFAULT_MODEL: &str = "turbo-q5";
 
 pub fn find(key: &str) -> Option<&'static ModelInfo> {
     MODELS.iter().find(|m| m.key == key)
@@ -80,60 +109,11 @@ pub fn delete(key: &str) -> std::io::Result<()> {
     }
 }
 
-/// Descarga por streaming (hasta 3 GB) con reanudación: si se corta la red,
-/// el siguiente intento sigue donde se quedó en vez de empezar de cero.
-/// El hash se comprueba siempre sobre el archivo completo.
-pub fn download(key: &str, cancel: &AtomicBool, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
+/// Descarga (hasta 3 GB) que se retoma si se corta y se comprueba al final.
+pub fn download(key: &str, cancel: &Cancel, progress: &mut dyn FnMut(u64, u64)) -> Result<(), String> {
     let m = find(key).ok_or("modelo desconocido")?;
-    let final_path = path(m);
-    let part = final_path.with_extension("bin.part");
-
-    let mut have = std::fs::metadata(&part).map(|md| md.len()).unwrap_or(0);
-    if have > m.bytes {
-        let _ = std::fs::remove_file(&part);
-        have = 0;
-    }
-    if have < m.bytes {
-        let url = format!("{HF_BASE}{}", m.file);
-        let mut req = crate::net::agent(None).get(&url);
-        if have > 0 {
-            req = req.header("Range", &format!("bytes={have}-"));
-        }
-        let resp = req.call().map_err(|e| crate::net::explain(&e))?;
-        // 206 = el servidor acepta continuar; 200 = manda el archivo entero.
-        if resp.status() == 200 {
-            have = 0;
-        }
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .append(have > 0)
-            .truncate(have == 0)
-            .open(&part)
-            .map_err(|e| format!("no se puede escribir el modelo: {e}"))?;
-        let mut body = resp.into_body().into_reader();
-        let mut buf = vec![0u8; 1 << 20];
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("cancelado".into());
-            }
-            let n = body.read(&mut buf).map_err(|e| format!("se cortó la descarga: {e}"))?;
-            if n == 0 {
-                break;
-            }
-            file.write_all(&buf[..n]).map_err(|e| format!("no se puede escribir el modelo: {e}"))?;
-            have += n as u64;
-            progress(have, m.bytes);
-        }
-    }
-
-    let mut hasher = Sha256::new();
-    let mut f = std::fs::File::open(&part).map_err(|e| e.to_string())?;
-    std::io::copy(&mut f, &mut hasher).map_err(|e| e.to_string())?;
-    drop(f);
-    if format!("{:x}", hasher.finalize()) != m.sha256 {
-        let _ = std::fs::remove_file(&part);
-        return Err(format!("{}: la descarga no coincide con su hash publicado; vuelve a intentarlo", m.name));
-    }
-    std::fs::rename(&part, &final_path).map_err(|e| e.to_string())
+    let part = path(m).with_extension("part");
+    let url = format!("https://huggingface.co/{}/resolve/main/{}", m.repo, m.file);
+    net::download(&url, &part, m.sha256, cancel, progress)?;
+    std::fs::rename(&part, path(m)).map_err(|e| e.to_string())
 }

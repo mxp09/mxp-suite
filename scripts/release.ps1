@@ -3,12 +3,12 @@
     Compila MXP Suite 4 y genera el instalador. Publica solo con -Publish.
 
 .DESCRIPTION
-      1. Herramientas oficiales verificadas (fetch-tools.ps1) si faltan
+      1. Herramientas fijadas en pins.json y verificadas (fetch-tools.ps1)
       2. App en release (Tauri, CRT estática)
       3. dist\app = exe + bin\ (ffmpeg, yt-dlp, deno, whisper)
       4. check-deps: ningún binario puede depender de DLL ajenas a Windows
       5. Autoprueba del exe ya montado
-      6. Inno Setup -> dist\installer\MXP_Downloader_Setup_vX.Y.Z.exe + SHA256SUMS.txt
+      6. Inno Setup -> dist\installer\MXP_Downloader_Setup_vX.Y.Z.exe + SHA256SUMS.txt(.sig)
       7. (-Publish) release en GitHub
     Cualquier paso que falle detiene todo: no sale un instalador roto.
 #>
@@ -24,10 +24,9 @@ Step "Versión"
 $Version = (Select-String -Path "src-tauri\Cargo.toml" -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
 Write-Host "    $Version"
 
-if (-not (Test-Path "vendor\bin\whisper\whisper-cli.exe") -or -not (Test-Path "vendor\MicrosoftEdgeWebview2Setup.exe")) {
-    Step "Descargando herramientas"
-    & "$PSScriptRoot\fetch-tools.ps1"
-}
+# Siempre: si ya está la versión fijada no descarga nada.
+Step "Herramientas"
+& "$PSScriptRoot\fetch-tools.ps1"
 
 Step "Compilando la app (release)"
 if (-not (Test-Path "node_modules\@tauri-apps\cli")) { npm install --no-audit --no-fund | Out-Host }
@@ -62,9 +61,15 @@ $Hash = (Get-FileHash -Algorithm SHA256 $Installer).Hash.ToLower()
 "$Hash  $Name" | Out-File -FilePath "dist\installer\SHA256SUMS.txt" -Encoding ascii -NoNewline
 Write-Host ("    {0} ({1:N1} MB)  {2}" -f $Name, ((Get-Item $Installer).Length / 1MB), $Hash)
 
+# Firma Ed25519 de las sumas; se borra la anterior para no publicar una vieja.
+$Sums = "dist\installer\SHA256SUMS.txt"
+Remove-Item -Force "$Sums.sig" -ErrorAction SilentlyContinue
+python "$PSScriptRoot\sign.py" sign $Sums | Out-Host
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$Sums.sig")) { throw "No se pudo firmar SHA256SUMS.txt" }
+
 if ($Publish) {
     Step "Publicando v$Version"
     $notes = if ($NotesFile) { @("--notes-file", $NotesFile) } else { @("--notes", "MXP Suite $Version") }
-    gh release create "v$Version" $Installer "dist\installer\SHA256SUMS.txt" --repo mxp09/mxp-suite --title "MXP Suite $Version" @notes
+    gh release create "v$Version" $Installer $Sums "$Sums.sig" --repo mxp09/mxp-suite --title "MXP Suite $Version" @notes
     if ($LASTEXITCODE -ne 0) { throw "gh release create falló" }
 }

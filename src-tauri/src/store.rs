@@ -1,7 +1,8 @@
 //! Ajustes e historial en %APPDATA%\MXP_Downloader, con el MISMO formato que
 //! la 3.x: quien actualice conserva su carpeta, sus formatos y su historial.
 
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -9,20 +10,23 @@ use serde_json::Value;
 
 use crate::paths;
 
-const HISTORY_LIMIT: usize = 100;
+const HISTORY_LIMIT: usize = 500;
 
 // Varias descargas pueden terminar a la vez: sin este cerrojo dos escrituras
 // simultáneas pisaban entradas (bug real de la 3.x).
 static LOCK: Mutex<()> = Mutex::new(());
 
-fn read_json(path: &PathBuf) -> Option<Value> {
+pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
 /// Escritura atómica: si se corta la luz a mitad, el archivo viejo sigue entero.
-fn write_json(path: &PathBuf, value: &Value) -> std::io::Result<()> {
+pub fn write_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(value)?)?;
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(&serde_json::to_vec(value)?)?;
+    f.sync_all()?; // sin esto, un apagón puede dejar el archivo nuevo vacío
+    drop(f);
     std::fs::rename(&tmp, path)
 }
 
@@ -61,10 +65,10 @@ pub struct HistoryEntry {
 }
 
 pub fn history() -> Vec<HistoryEntry> {
-    read_json(&history_path()).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+    read_json(&history_path()).unwrap_or_default()
 }
 
-pub fn add_history(title: &str, url: &str, format: &str, file: Option<String>) {
+pub fn add_history(title: &str, url: &str, format: &str, file: &Path) {
     let _g = LOCK.lock().unwrap();
     let mut list = history();
     list.insert(0, HistoryEntry {
@@ -72,15 +76,13 @@ pub fn add_history(title: &str, url: &str, format: &str, file: Option<String>) {
         url: url.into(),
         format: format.to_uppercase(),
         date: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-        file,
+        file: Some(file.display().to_string()),
     });
     list.truncate(HISTORY_LIMIT);
-    if let Ok(v) = serde_json::to_value(&list) {
-        let _ = write_json(&history_path(), &v);
-    }
+    let _ = write_json(&history_path(), &list);
 }
 
 pub fn clear_history() {
     let _g = LOCK.lock().unwrap();
-    let _ = write_json(&history_path(), &Value::Array(vec![]));
+    let _ = write_json(&history_path(), &Vec::<HistoryEntry>::new());
 }

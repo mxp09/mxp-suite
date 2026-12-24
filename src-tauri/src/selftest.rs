@@ -76,38 +76,18 @@ fn scratch_dir() -> std::path::PathBuf {
     dir
 }
 
-fn download_check(kind: crate::download::Kind, format: &str, dir: &Path) -> Result<String, String> {
-    use crate::download::{download, CancelHandle, Request};
-    let req = Request {
-        url: TEST_URL.into(),
-        kind,
-        max_height: Some(360),
-        format: format.into(),
-        audio_bitrate: 192,
-        output_dir: dir.to_path_buf(),
-        start: None,
-        end: None,
-        cookies_browser: None,
-        cookies_file: None,
-    };
-    let p = download(&req, &CancelHandle::default(), &|_| {});
-    match (p.status, p.file, p.error) {
-        ("finished", Some(f), _) if f.is_file() => {
-            let size = f.metadata().map(|m| m.len()).unwrap_or(0);
-            Ok(format!("{} ({} KB)", f.file_name().unwrap_or_default().to_string_lossy(), size / 1024))
-        }
-        ("finished", f, _) => Err(format!("terminó pero no está el archivo: {f:?}")),
-        (_, _, Some(e)) => Err(e.full_text()),
-        (s, _, _) => Err(format!("estado inesperado: {s}")),
-    }
+fn download_check(kind: &str, format: &str, dir: &Path) -> Result<String, String> {
+    let req = serde_json::from_value(serde_json::json!({"url": TEST_URL, "kind": kind, "quality": 360, "format": format, "output_dir": dir})).map_err(|e| e.to_string())?;
+    let d = crate::download::download("selftest", &req, &Default::default(), &mut |_| {}).map_err(|e| e.full_text())?;
+    let size = d.file.metadata().map(|m| m.len()).map_err(|_| format!("terminó pero no está el archivo: {:?}", d.file))?;
+    Ok(format!("{} ({} KB)", d.file.file_name().unwrap_or_default().to_string_lossy(), size / 1024))
 }
 
 /// Pruebas que necesitan internet: descargar de verdad.
 fn network_checks(checks: &mut Vec<Check>) {
-    use crate::download::Kind;
     let dir = scratch_dir();
-    checks.push(check("dl-video", "Descargar video (MP4)", true, download_check(Kind::Video, "mp4", &dir)));
-    checks.push(check("dl-audio", "Descargar audio (MP3)", true, download_check(Kind::Audio, "mp3", &dir)));
+    checks.push(check("dl-video", "Descargar video (MP4)", true, download_check("video", "mp4", &dir)));
+    checks.push(check("dl-audio", "Descargar audio (MP3)", true, download_check("audio", "mp3", &dir)));
     checks.push(check("transcribe", "Transcribir y exportar (DOCX, PDF, SRT)", true, transcribe_check(&dir)));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -125,21 +105,13 @@ fn transcribe_check(dir: &Path) -> Result<String, String> {
         Some(m) => m,
         None => {
             let tiny = models::find("tiny").expect("tiny en el catálogo");
-            models::download("tiny", &Default::default(), &|_, _| {}).map_err(|e| format!("no se pudo bajar el modelo Tiny: {e}"))?;
+            models::download("tiny", &Default::default(), &mut |_, _| {}).map_err(|e| format!("no se pudo bajar el modelo Tiny: {e}"))?;
             tiny
         }
     };
     let t0 = std::time::Instant::now();
-    let opts = transcribe::Options {
-        source: audio.display().to_string(),
-        model: model.key.into(),
-        language: "auto".into(),
-        translate: false,
-        prompt: String::new(),
-        cookies_browser: None,
-        cookies_file: None,
-    };
-    let t = transcribe::transcribe(&opts, &transcribe::Cancel::default(), &|_, _| {})?;
+    let opts = serde_json::from_value(serde_json::json!({"source": audio, "model": model.key})).map_err(|e| e.to_string())?;
+    let t = transcribe::transcribe(&opts, &Default::default(), &mut |_, _| {})?;
     if t.words.len() < 5 {
         return Err(format!("salió casi vacía ({} palabras)", t.words.len()));
     }
@@ -180,7 +152,7 @@ pub fn run(full: bool) -> Report {
             (_, _, Some(p)) => Err(p),
             _ => Err("no disponible".into()),
         };
-        checks.push(check(&format!("tool:{}", status.tool.exe()), status.label, true, result));
+        checks.push(check(&format!("tool:{}", status.tool.exe()), status.label, status.tool.essential(), result));
     }
 
     if full {

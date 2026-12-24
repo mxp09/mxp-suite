@@ -1,16 +1,14 @@
 //! ¿Hay encoder de GPU que funcione? No se adivina por la marca: se prueba
 //! codificando de verdad un clip mínimo, y solo se confía en el que responde.
-//! El resultado se guarda una semana en gpu.json (por si cambias de tarjeta).
+//! El resultado se guarda una semana (por si cambias de tarjeta).
 
 use std::collections::HashMap;
-use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
-use wait_timeout::ChildExt;
 
-use crate::{paths, platform, tools};
+use crate::{paths, tools};
 
 const CANDIDATES: &[(&str, &[&str])] = &[
     ("h264", &["h264_nvenc", "h264_qsv", "h264_amf"]),
@@ -28,14 +26,18 @@ pub fn cpu_encoder(codec: &str) -> &'static str {
     }
 }
 
-/// Parámetros de calidad/velocidad correctos para cada encoder.
-pub fn encoder_args(encoder: &str, q: &str) -> Vec<String> {
+/// Parámetros de calidad/velocidad correctos para cada encoder. `crf` está en
+/// la escala de x264: los de gráfica gastan más bits con el mismo número
+/// (medido en AMF: 1,8x), así que se les pide un poco menos.
+pub fn encoder_args(encoder: &str, crf: u32) -> Vec<String> {
+    let q = &crf.to_string();
+    let g = &(crf + 5).to_string();
     let v: Vec<&str> = match encoder {
-        "libsvtav1" => vec!["-preset", "8", "-crf", q],
-        "libvpx-vp9" => vec!["-b:v", "0", "-crf", q, "-row-mt", "1", "-deadline", "good", "-cpu-used", "4"],
-        e if e.ends_with("_nvenc") => vec!["-preset", "p4", "-rc", "vbr", "-cq", q],
-        e if e.ends_with("_qsv") => vec!["-global_quality", q],
-        e if e.ends_with("_amf") => vec!["-quality", "balanced", "-rc", "cqp", "-qp_i", q, "-qp_p", q],
+        "libsvtav1" => vec!["-preset", "8", "-crf", g],
+        "libvpx-vp9" => vec!["-b:v", "0", "-crf", g, "-row-mt", "1", "-deadline", "good", "-cpu-used", "4"],
+        e if e.ends_with("_nvenc") => vec!["-preset", "p4", "-rc", "vbr", "-cq", g],
+        e if e.ends_with("_qsv") => vec!["-global_quality", g],
+        e if e.ends_with("_amf") => vec!["-quality", "balanced", "-rc", "cqp", "-qp_i", g, "-qp_p", g],
         _ => vec!["-preset", "veryfast", "-crf", q],
     };
     v.into_iter().map(String::from).collect()
@@ -50,20 +52,9 @@ struct Cache {
 /// 320×240 a propósito: con 64×64 AMF daba un falso "no hay GPU" (resolución
 /// por debajo de su mínimo), medido en una RX 6700 XT real en la 3.x.
 fn probe(encoder: &str) -> bool {
-    let Some(ff) = tools::check(tools::Tool::Ffmpeg).path else { return false };
-    let mut cmd = Command::new(ff);
-    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=black:s=320x240:d=0.2", "-frames:v", "5", "-c:v", encoder, "-f", "null", "-"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    platform::hide_console(&mut cmd);
-    let Ok(mut child) = cmd.spawn() else { return false };
-    match child.wait_timeout(Duration::from_secs(8)) {
-        Ok(Some(s)) => s.success(),
-        _ => {
-            let _ = child.kill();
-            false
-        }
-    }
+    let Ok(ff) = tools::path(tools::Tool::Ffmpeg) else { return false };
+    let args = ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=black:s=320x240:d=0.2", "-frames:v", "5", "-c:v", encoder, "-f", "null", "-"];
+    tools::probe(&ff, &args, Duration::from_secs(8)).is_ok()
 }
 
 fn detect() -> HashMap<String, String> {

@@ -13,7 +13,7 @@ fn ensure(p: PathBuf) -> PathBuf {
 pub fn app_data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir());
+        .unwrap_or_else(std::env::temp_dir);
     ensure(base.join(APP_ID))
 }
 
@@ -28,6 +28,7 @@ pub fn install_dir() -> PathBuf {
 /// Herramientas que trae el instalador (solo lectura).
 pub fn bundled_bin_dir() -> PathBuf {
     // En desarrollo se puede apuntar a otra carpeta sin copiar binarios.
+    #[cfg(debug_assertions)]
     if let Some(dir) = std::env::var_os("MXP_TOOLS_DIR") {
         return PathBuf::from(dir);
     }
@@ -47,9 +48,13 @@ pub fn models_dir() -> PathBuf {
     ensure(app_data_dir().join("models"))
 }
 
+pub fn transcripts_dir() -> PathBuf {
+    ensure(app_data_dir().join("transcripts"))
+}
+
 /// Carpeta de descargas por defecto (la de Windows, aunque esté movida a OneDrive u otro disco).
 pub fn default_download_dir() -> PathBuf {
     crate::platform::known_downloads_dir()
         .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Downloads")))
-        .unwrap_or_else(|| std::env::temp_dir())
+        .unwrap_or_else(std::env::temp_dir)
 }

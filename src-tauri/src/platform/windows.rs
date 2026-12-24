@@ -108,12 +108,63 @@ pub fn explain_exit_code(code: i32) -> Option<&'static str> {
     }
 }
 
-/// Cierra un proceso y todos sus hijos (yt-dlp → ffmpeg).
-pub fn kill_tree(pid: u32) {
-    let mut cmd = std::process::Command::new("taskkill");
-    cmd.args(["/T", "/F", "/PID", &pid.to_string()])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    hide_console(&mut cmd);
-    let _ = cmd.status();
+/// Por qué no arrancó un programa, en palabras que entienda cualquiera.
+pub fn explain_spawn_error(e: &std::io::Error) -> String {
+    match e.raw_os_error() {
+        Some(2) | Some(3) => "no está el archivo (¿lo borró el antivirus?)".into(),
+        Some(5) => "Windows no deja ejecutarlo (permisos o antivirus)".into(),
+        Some(193) => "el archivo está dañado o incompleto".into(),
+        Some(225) => "el antivirus lo ha bloqueado como amenaza".into(),
+        Some(1260) => "una directiva de Windows impide ejecutarlo".into(),
+        _ => format!("no se pudo ejecutar ({e})"),
+    }
+}
+
+/// Un proceso y todos sus hijos (yt-dlp → ffmpeg). Windows los cierra juntos
+/// al cancelar y también cuando la app termina, aunque termine de golpe.
+pub struct ProcessGroup(isize);
+
+impl ProcessGroup {
+    pub fn adopt(child: &std::process::Child) -> Self {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::*;
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as _,
+                std::mem::size_of_val(&info) as u32,
+            );
+            if AssignProcessToJobObject(job, child.as_raw_handle() as _) == 0 {
+                tracing::warn!("No se pudo agrupar el proceso {}: {}", child.id(), std::io::Error::last_os_error());
+            }
+            ProcessGroup(job as isize)
+        }
+    }
+
+    pub fn kill(&self) {
+        unsafe {
+            windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0 as _, 1);
+        }
+    }
+}
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0 as _);
+        }
+    }
+}
+
+/// Oculta una carpeta de trabajo para no ensuciar la vista del usuario.
+pub fn hide_path(p: &std::path::Path) {
+    use windows_sys::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN};
+    let w: Vec<u16> = p.as_os_str().encode_wide().chain(Some(0)).collect();
+    unsafe {
+        SetFileAttributesW(w.as_ptr(), FILE_ATTRIBUTE_HIDDEN);
+    }
 }

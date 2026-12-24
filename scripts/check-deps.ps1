@@ -49,19 +49,31 @@ function Test-SystemDll($name) {
 
 $failures = 0
 $files = foreach ($p in $Paths) {
-    if (Test-Path $p -PathType Container) { Get-ChildItem $p -Include *.exe, *.dll -Recurse -File }
+    # .pyd = módulos de Python (DLL con otro nombre) de yt-dlp\_internal.
+    if (Test-Path $p -PathType Container) { Get-ChildItem $p -Include *.exe, *.dll, *.pyd -Recurse -File }
     else { Get-Item $p }
 }
 
 foreach ($file in $files) {
     $out = & $dumpbin.FullName /nologo /dependents $file.FullName
     $deps = $out | Where-Object { $_ -match '^\s+\S+\.(dll|DLL|drv|exe)\s*$' } | ForEach-Object { $_.Trim() }
+    # "Entregada" = junto al binario. En un paquete PyInstaller (yt-dlp) Python
+    # busca además en la raíz de _internal y en sus carpetas *.libs.
+    $dirs = @($file.DirectoryName)
+    if ($file.FullName -match '^(.*\\_internal)\\') {
+        $internal = $Matches[1]
+        $dirs += $internal
+        $dirs += Get-ChildItem $internal -Directory -Filter *.libs | ForEach-Object { $_.FullName }
+    }
     $bad = @()
     foreach ($dep in $deps) {
         $base = [IO.Path]::GetFileNameWithoutExtension($dep).ToLower()
         $isForbidden = $Forbidden | Where-Object { $base -like $_ }
-        $shipped = Test-Path (Join-Path $file.DirectoryName $dep)
+        $shipped = [bool]($dirs | Where-Object { Test-Path (Join-Path $_ $dep) })
         if ($isForbidden -and -not $shipped) { $bad += "$dep (runtime de VC++/Python: no existe en un Windows limpio)" }
+        # La variante con gráfica necesita el driver de la gráfica: si no está,
+        # la app usa la del procesador (tools::Tool::AsrGpu no es esencial).
+        elseif ($base -eq 'vulkan-1' -and $file.FullName -match '\\asr\\vulkan\\') { continue }
         elseif (-not $shipped -and -not (Test-SystemDll $dep)) { $bad += "$dep (no es de Windows y no se entrega)" }
     }
     if ($bad) {

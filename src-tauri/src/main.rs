@@ -3,11 +3,13 @@
 
 mod commands;
 mod download;
+mod jobs;
 mod logs;
 mod media;
 mod net;
 mod paths;
 mod platform;
+mod proc;
 mod selftest;
 mod store;
 mod tools;
@@ -50,11 +52,12 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_notification::init())
-        .manage(commands::Jobs::default())
-        .manage(commands::Transcriptions::default())
-        .manage(commands::MediaJobs::default())
+        .manage(jobs::Queue::load())
+        .manage(commands::Active::default())
         .manage(commands::Updates::default())
-        .setup(|_app| {
+        .setup(|app| {
+            download::info::clear_cache();
+            app.state::<std::sync::Arc<jobs::Queue>>().start(app.handle().clone());
             // Motor de descarga al día, en segundo plano: sin red no pasa nada.
             std::thread::spawn(|| {
                 if let Err(e) = update::update_ytdlp_if_stale(false) {
@@ -64,33 +67,45 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            commands::tools_status,
             commands::app_info,
-            commands::download_start,
-            commands::download_cancel,
-            commands::video_info,
-            commands::playlist_expand,
+            commands::tools_status,
             commands::settings_load,
             commands::settings_save,
             commands::history_list,
             commands::history_clear,
+            commands::open_file,
+            commands::link_quick,
+            commands::link_analyze,
+            commands::playlist_open,
+            commands::playlist_close,
+            commands::queue_list,
+            commands::queue_add,
+            commands::queue_cancel,
+            commands::queue_retry,
+            commands::queue_remove,
             commands::transcribe_languages,
-            commands::transcribe_start,
-            commands::transcribe_cancel,
-            commands::transcribe_export,
+            commands::transcribe_gpu,
+            commands::library_list,
+            commands::library_open,
+            commands::library_edit,
+            commands::library_delete,
+            commands::library_export,
             commands::models_list,
             commands::model_download,
             commands::model_cancel,
             commands::model_delete,
-            commands::media_start,
-            commands::media_cancel,
             commands::update_check,
             commands::update_install,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .unwrap_or_else(|e| {
             tracing::error!("Tauri no arrancó: {e:?}");
             platform::fatal_message("MXP Suite no pudo arrancar", &format!("{e}"));
             std::process::exit(1);
+        })
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                app.state::<std::sync::Arc<jobs::Queue>>().save();
+            }
         });
 }

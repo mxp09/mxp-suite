@@ -2,7 +2,7 @@
 ;  MXP Suite 4 — Instalador
 ;
 ;  Instalador COMPLETO: lleva dentro la app y todas sus herramientas (FFmpeg,
-;  yt-dlp, Deno, whisper.cpp con su runtime). No necesita internet salvo para
+;  yt-dlp, Deno, CrispASR con su runtime). No necesita internet salvo para
 ;  los modelos de transcripción que elijas y, solo si falta, WebView2.
 ;
 ;  Antes de terminar ejecuta la autoprueba de la app (--self-test). Si algo
@@ -21,7 +21,7 @@
 #define AppExeName   "MXP Suite.exe"
 ; MISMO AppId que la 3.x: así la 4.0 se instala encima y la sustituye.
 #define AppId        "{{8F2A6C41-3D7E-4B92-A5C8-1E9D4F7B2A63}"
-#define HFBase       "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/"
+#define HFBase       "https://huggingface.co/"
 
 [Setup]
 AppId={#AppId}
@@ -33,11 +33,12 @@ AppPublisherURL=https://mxpsuite.tech
 VersionInfoVersion={#AppVersion}
 ; Por usuario, sin pedir administrador (y sin UAC).
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
 DefaultDirName={autopf}\MXP Downloader
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 UsePreviousAppDir=yes
+; Registro de desinstalación nuevo: el de la 4.0 mandaba borrar {app} entero.
+UninstallLogMode=overwrite
 ; Windows 10 1809 o posterior, solo 64 bits (Windows 11 ARM lo emula).
 MinVersion=10.0.17763
 ArchitecturesAllowed=x64compatible
@@ -66,8 +67,16 @@ Name: "desktopicon"; Description: "Crear un acceso directo en el escritorio"; Gr
 
 [InstallDelete]
 ; Restos de la 3.x (Python empaquetado): ocupan ~200 MB y ya no se usan.
-Type: filesandordirs; Name: "{app}\_internal"
+; "_internal" solo si de verdad hay una 3.x ahí: una carpeta elegida por el
+; usuario puede tener la suya. (Va la primera: aún existe el exe que la delata.)
+Type: filesandordirs; Name: "{app}\_internal"; Check: IsLegacy3
 Type: files; Name: "{app}\MXP Downloader.exe"
+; 4.0 -> 4.x: yt-dlp pasa de un exe suelto a carpeta. Y la carpeta _internal de
+; la versión anterior se quita para no mezclar módulos de dos versiones.
+Type: files; Name: "{app}\bin\yt-dlp.exe"; Check: IsUpgrade4
+Type: filesandordirs; Name: "{app}\bin\yt-dlp\_internal"; Check: IsUpgrade4
+Type: filesandordirs; Name: "{app}\bin\whisper"; Check: IsUpgrade4
+Type: filesandordirs; Name: "{app}\bin\asr"; Check: IsUpgrade4
 Type: files; Name: "{userdesktop}\MXP Downloader.lnk"
 Type: files; Name: "{userprograms}\MXP Downloader\MXP Downloader.lnk"
 Type: files; Name: "{userprograms}\MXP Downloader\Desinstalar MXP Downloader.lnk"
@@ -86,23 +95,39 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 Filename: "{app}\{#AppExeName}"; Description: "Abrir {#AppName}"; Flags: nowait postinstall skipifsilent; Check: InstallSucceeded
 
 [UninstallDelete]
-; Lo nuestro se borra; el historial, los ajustes y los modelos (%APPDATA%)
-; se respetan: desinstalar para reinstalar no debe perder datos de nadie.
-Type: filesandordirs; Name: "{app}"
+; Inno ya quita lo que instaló. Aquí solo las subcarpetas que son nuestras
+; y, si quedan vacías, bin y la carpeta de la app. NUNCA todo {app}: el usuario
+; puede haber instalado en una carpeta con sus propios archivos. El historial,
+; los ajustes y los modelos (%APPDATA%) se respetan.
+Type: filesandordirs; Name: "{app}\bin\ffmpeg"
+Type: filesandordirs; Name: "{app}\bin\asr"
+Type: filesandordirs; Name: "{app}\bin\yt-dlp"
+Type: dirifempty; Name: "{app}\bin"
+Type: dirifempty; Name: "{app}"
 
 [Code]
 var
   DownloadPage: TDownloadWizardPage;
   ModelPage: TInputOptionWizardPage;
   ModelTotal: TNewStaticText;
-  ModelFiles, ModelShas, ModelNames: array[0..6] of String;
-  ModelSizes: array[0..6] of Int64;
+  ModelFiles, ModelRepos, ModelShas, ModelNames: array[0..2] of String;
+  ModelSizes: array[0..2] of Int64;
   ModelAllLast, ModelChanging, InstallAborted: Boolean;
   Problems: String;
 
-procedure SetModel(I: Integer; FileName, Sha, Name: String; Size: Int64);
+function IsLegacy3: Boolean;
 begin
-  ModelFiles[I] := FileName; ModelShas[I] := Sha; ModelNames[I] := Name; ModelSizes[I] := Size;
+  Result := FileExists(ExpandConstant('{app}\MXP Downloader.exe'));
+end;
+
+function IsUpgrade4: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\{#AppExeName}'));
+end;
+
+procedure SetModel(I: Integer; Repo, FileName, Sha, Name: String; Size: Int64);
+begin
+  ModelRepos[I] := Repo; ModelFiles[I] := FileName; ModelShas[I] := Sha; ModelNames[I] := Name; ModelSizes[I] := Size;
 end;
 
 function SizeText(Bytes: Int64): String;
@@ -129,7 +154,7 @@ var
   I: Integer;
 begin
   Result := 0;
-  for I := 0 to 6 do
+  for I := 0 to 2 do
     if ModelPage.Values[I + 1] and not ModelInstalled(I) then Result := Result + ModelSizes[I];
 end;
 
@@ -142,10 +167,10 @@ begin
   if ModelChanging then exit;
   ModelChanging := True;
   if ModelPage.Values[0] <> ModelAllLast then
-    for I := 1 to 7 do ModelPage.Values[I] := ModelPage.Values[0]
+    for I := 1 to 3 do ModelPage.Values[I] := ModelPage.Values[0]
   else begin
     All := True;
-    for I := 1 to 7 do All := All and ModelPage.Values[I];
+    for I := 1 to 3 do All := All and ModelPage.Values[I];
     ModelPage.Values[0] := All;
   end;
   ModelAllLast := ModelPage.Values[0];
@@ -172,29 +197,26 @@ begin
   DownloadPage := CreateDownloadPage('Descargando modelos de transcripción',
     'Puede tardar según los modelos elegidos y tu conexión.', nil);
 
-  SetModel(0, 'ggml-tiny.bin', 'be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21', 'Tiny: pruebas, PCs muy lentos', 77691713);
-  SetModel(1, 'ggml-base.bin', '60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe', 'Base: rápido, voz clara', 147951465);
-  SetModel(2, 'ggml-small.bin', '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b', 'Small: equilibrado', 487601967);
-  SetModel(3, 'ggml-large-v3-turbo-q5_0.bin', '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2', 'Large-v3-turbo comprimido: RECOMENDADO', 574041195);
-  SetModel(4, 'ggml-medium.bin', '6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208', 'Medium: alta precisión (PESADO)', 1533763059);
-  SetModel(5, 'ggml-large-v3-turbo.bin', '1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69', 'Large-v3-turbo: máxima precisión (PESADO)', 1624555275);
-  SetModel(6, 'ggml-large-v3.bin', '64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2', 'Large-v3: máxima precisión, el más lento (PESADO)', 3095033483);
+  // Los demás modelos de Whisper se bajan desde la app (transcribe/models.rs).
+  SetModel(0, 'cstr/cohere-transcribe-2.0-nano-GGUF', 'cohere-transcribe-2-nano-q8_0.gguf', '190d17c4cc5eb57cea55d4b8dae41ec1c033c6f7e8a7bd1efcd526d0cc4e9037', 'Rápido y preciso, 14 idiomas (RECOMENDADO)', 504498240);
+  SetModel(1, 'cstr/cohere-transcribe-2.0-GGUF', 'cohere-transcribe-2-q4_k.gguf', '1d20179c4e6a1025b88be8b688e0fd3889064d81e78ba035c5dc9d1e1a722960', 'Máxima calidad, 14 idiomas', 1251917792);
+  SetModel(2, 'ggerganov/whisper.cpp', 'ggml-large-v3-turbo-q5_0.bin', '394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2', 'Más idiomas: Whisper, unos 99', 574041195);
 
   ModelPage := CreateInputOptionPage(wpSelectTasks, 'Modelos de transcripción',
     'Elige qué modelos descargar para pasar audio y video a texto.',
     'Opcional: si no marcas ninguno, todo lo demás funciona y podrás bajarlos luego desde la app ' +
     '(Transcribir > Gestionar modelos). Los que ya tengas no se vuelven a descargar.', False, False);
-  ModelPage.Add('Todos los modelos (unos 7,5 GB)');
-  for I := 0 to 6 do
+  ModelPage.Add('Todos los modelos (unos 2,3 GB)');
+  for I := 0 to 2 do
   begin
     if ModelInstalled(I) then ModelPage.Add(ModelNames[I] + '   (ya instalado)')
     else ModelPage.Add(ModelNames[I] + '   (' + SizeText(ModelSizes[I]) + ')');
   end;
   // Recomendado marcado por defecto, salvo que ya esté o se pida /NOMODELS
   // (pruebas automáticas e instalaciones desatendidas sin bajar 574 MB).
-  ModelPage.Values[4] := not ModelInstalled(3) and (ExpandConstant('{param:NOMODELS|0}') = '0');
+  ModelPage.Values[1] := not ModelInstalled(0) and (ExpandConstant('{param:NOMODELS|0}') = '0');
   ModelPage.CheckListBox.OnClickCheck := @ModelsChanged;
-  ModelPage.CheckListBox.Height := ScaleY(176);
+  ModelPage.CheckListBox.Height := ScaleY(96);
   ModelTotal := TNewStaticText.Create(ModelPage);
   ModelTotal.Parent := ModelPage.Surface;
   ModelTotal.Top := ModelPage.CheckListBox.Top + ModelPage.CheckListBox.Height + ScaleY(8);
@@ -222,10 +244,10 @@ begin
   if CurPageID = wpReady then
   begin
     DownloadPage.Clear;
-    for I := 0 to 6 do
+    for I := 0 to 2 do
       if ModelPage.Values[I + 1] and not ModelInstalled(I) then
         // Inno comprueba el SHA-256: un modelo corrupto o a medias no se instala.
-        DownloadPage.Add('{#HFBase}' + ModelFiles[I], ModelFiles[I], ModelShas[I]);
+        DownloadPage.Add('{#HFBase}' + ModelRepos[I] + '/resolve/main/' + ModelFiles[I], ModelFiles[I], ModelShas[I]);
     if SelectedModelBytes > 0 then
     begin
       DownloadPage.Show;
@@ -282,7 +304,7 @@ begin
   begin
     // Modelos descargados → %APPDATA%\MXP_Downloader\models (donde los busca la app).
     ForceDirectories(ModelsDir);
-    for I := 0 to 6 do
+    for I := 0 to 2 do
       if FileExists(ExpandConstant('{tmp}\') + ModelFiles[I]) and not ModelInstalled(I) then
         if not RenameFile(ExpandConstant('{tmp}\') + ModelFiles[I], ModelsDir + '\' + ModelFiles[I]) then
           CopyFile(ExpandConstant('{tmp}\') + ModelFiles[I], ModelsDir + '\' + ModelFiles[I], False);

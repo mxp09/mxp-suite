@@ -3,129 +3,149 @@
     Descarga y verifica las herramientas oficiales que lleva el instalador.
 
 .DESCRIPTION
-    Deja en vendor\bin: ffmpeg.exe, ffprobe.exe, yt-dlp.exe y deno.exe.
-    Cada archivo se comprueba contra el SHA-256 que publica su proyecto:
-    si no coincide, el script falla y no queda nada a medias.
-    Todos son binarios estáticos (no necesitan VC++ ni otras DLL); lo
-    confirma scripts\check-deps.ps1.
+    Deja en vendor\bin (o -OutDir): yt-dlp\, deno.exe, ffmpeg\ y asr\.
+    Versión, URL y SHA-256 de cada una salen de scripts\pins.json (se actualiza
+    con scripts\pins.py --bump). Si un hash no coincide, el script falla y no
+    toca lo instalado. Lo que ya está con la versión fijada no se descarga:
+    <OutDir>.pins.json guarda el hash de cada archivo (queda fuera de OutDir
+    para que no acabe en el instalador).
 #>
 [CmdletBinding()]
-param(
-    # Rama estable de FFmpeg (BtbN publica "nX.Y-latest"). Subirla a mano.
-    [string]$FFmpegBranch = "8.1"
-)
+param([string]$OutDir = "")
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"   # Invoke-WebRequest va 10x más rápido sin barra
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 $Root = Split-Path -Parent $PSScriptRoot
-$Bin = Join-Path $Root "vendor\bin"
-$Tmp = Join-Path $Root "vendor\tmp"
+if (-not $OutDir) { $OutDir = Join-Path $Root "vendor\bin" }
+$Bin = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir).TrimEnd('\')
+$Tmp = "$Bin.tmp"
+$StampFile = "$Bin.pins.json"
+Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $Bin, $Tmp | Out-Null
+
+$Pins = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot "pins.json") | ConvertFrom-Json
+$Stamps = @{}
+if (Test-Path $StampFile) {
+    (Get-Content -Raw -Encoding UTF8 $StampFile | ConvertFrom-Json).PSObject.Properties |
+        ForEach-Object { $Stamps[$_.Name] = $_.Value }
+}
 
 function Get-File($Url, $Dest) {
     Write-Host "  $Url"
     Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing
 }
 
-function Assert-Hash($File, $Expected) {
-    $actual = (Get-FileHash -Algorithm SHA256 $File).Hash
-    if ($actual -ne $Expected.ToUpper()) {
-        Remove-Item $File -Force
-        throw "SHA-256 no coincide para $(Split-Path -Leaf $File): esperado $Expected, obtenido $actual"
+# Presente = mismo pin que la última vez y todos sus archivos sin cambios.
+function Test-Present($Name, $Target) {
+    $s = $Stamps[$Name]
+    if (-not $s -or $s.sha256 -ne $Pins.$Name.sha256) { return $false }
+    # Ni de más: una DLL colada en la carpeta también obliga a rehacerla.
+    $found = @(Get-ChildItem (Join-Path $Bin $Target) -Recurse -File -ErrorAction SilentlyContinue)
+    if ($found.Count -ne @($s.files.PSObject.Properties).Count) { return $false }
+    foreach ($f in $s.files.PSObject.Properties) {
+        $path = Join-Path $Bin $f.Name
+        if (-not (Test-Path $path) -or (Get-FileHash -Algorithm SHA256 $path).Hash -ne $f.Value) { return $false }
     }
+    return $true
 }
 
-# Busca el hash de $Name en un archivo de sumas tipo "hash  nombre".
-function Find-Hash($SumsFile, $Name) {
-    foreach ($line in Get-Content $SumsFile) {
-        $parts = $line -split '\s+', 2
-        if ($parts.Count -eq 2 -and $parts[1].Trim().TrimStart('*') -eq $Name) { return $parts[0] }
+# Extrae del zip las entradas que cumplan $Filter, sin sus carpetas.
+function Expand-Some($Zip, $Dest, [scriptblock]$Filter) {
+    $z = [IO.Compression.ZipFile]::OpenRead($Zip)
+    try {
+        foreach ($e in $z.Entries) {
+            if (& $Filter $e) { [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $Dest $e.Name), $true) }
+        }
+    } finally { $z.Dispose() }
+}
+
+# Descarga, comprueba el hash, prepara en $Tmp y solo entonces sustituye.
+# $Target es el archivo o carpeta que queda en $Bin; $Build lo crea en $stage.
+function Install-Tool($Name, $Target, [scriptblock]$Build) {
+    $pin = $Pins.$Name
+    if (-not $pin) { throw "pins.json no tiene '$Name'" }
+    if (Test-Present $Name $Target) { Write-Host "$Name $($pin.version): ya está"; return }
+    Write-Host "$Name $($pin.version)"
+    $file = Join-Path $Tmp ($pin.url -split '/')[-1]
+    Get-File $pin.url $file
+    $actual = (Get-FileHash -Algorithm SHA256 $file).Hash
+    if ($actual -ne $pin.sha256) { throw "SHA-256 no coincide para ${Name}: esperado $($pin.sha256), obtenido $actual" }
+    $stage = Join-Path $Tmp "stage-$Name"
+    New-Item -ItemType Directory -Force $stage | Out-Null
+    & $Build $file $stage
+    $new = Join-Path $stage $Target
+    if (-not (Test-Path $new)) { throw "$Target no está en la descarga de $Name" }
+    $dest = Join-Path $Bin $Target
+    if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+    Move-Item $new $dest
+    $files = @{}
+    Get-ChildItem $dest -Recurse -File | ForEach-Object {
+        $files[$_.FullName.Substring($Bin.Length + 1)] = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash
     }
-    throw "No hay hash publicado para $Name"
+    $Stamps[$Name] = [pscustomobject]@{ sha256 = $pin.sha256; files = [pscustomobject]$files }
+    $Stamps | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 $StampFile
 }
 
 # ── yt-dlp ──
-Write-Host "yt-dlp"
-$yt = "https://github.com/yt-dlp/yt-dlp/releases/latest/download"
-Get-File "$yt/SHA2-256SUMS" "$Tmp\yt-sums.txt"
-Get-File "$yt/yt-dlp.exe" "$Tmp\yt-dlp.exe"
-Assert-Hash "$Tmp\yt-dlp.exe" (Find-Hash "$Tmp\yt-sums.txt" "yt-dlp.exe")
-Move-Item -Force "$Tmp\yt-dlp.exe" "$Bin\yt-dlp.exe"
+# Versión "en carpeta" (yt-dlp.exe + _internal\): arranca en 1,2 s frente a los
+# 2,5-3,9 s del exe único, que se descomprime en cada llamada.
+Install-Tool "yt-dlp" "yt-dlp" {
+    param($file, $stage)
+    [IO.Compression.ZipFile]::ExtractToDirectory($file, "$stage\yt-dlp")
+    if (-not (Test-Path "$stage\yt-dlp\yt-dlp.exe")) { throw "yt-dlp.exe no está en la descarga" }
+}
+# El exe único de antes: release.ps1 copia vendor\bin entero al instalador.
+Remove-Item -Force (Join-Path $Bin "yt-dlp.exe") -ErrorAction SilentlyContinue
 
 # ── FFmpeg (BtbN, rama estable, GPL, versión "shared") ──
 # "shared": ffmpeg.exe y ffprobe.exe comparten las mismas DLL (avcodec…) en
 # vez de llevar cada uno una copia: la mitad de espacio en disco.
-Write-Host "FFmpeg $FFmpegBranch"
-$ff = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest"
-$ffZip = "ffmpeg-n$FFmpegBranch-latest-win64-gpl-shared-$FFmpegBranch.zip"
-Get-File "$ff/checksums.sha256" "$Tmp\ff-sums.txt"
-Get-File "$ff/$ffZip" "$Tmp\$ffZip"
-Assert-Hash "$Tmp\$ffZip" (Find-Hash "$Tmp\ff-sums.txt" $ffZip)
-$ffDir = Join-Path $Bin "ffmpeg"
-Remove-Item -Recurse -Force $ffDir -ErrorAction SilentlyContinue
-Remove-Item -Force "$Bin\ffmpeg.exe", "$Bin\ffprobe.exe" -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force $ffDir | Out-Null
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zip = [IO.Compression.ZipFile]::OpenRead("$Tmp\$ffZip")
-try {
-    foreach ($e in $zip.Entries) {
-        if ($e.FullName -match '/bin/' -and ($e.Name -in 'ffmpeg.exe', 'ffprobe.exe' -or $e.Name -like '*.dll')) {
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $ffDir $e.Name), $true)
-        }
+Install-Tool "ffmpeg" "ffmpeg" {
+    param($file, $stage)
+    New-Item -ItemType Directory "$stage\ffmpeg" | Out-Null
+    Expand-Some $file "$stage\ffmpeg" { param($e) $e.FullName -match '/bin/' -and ($e.Name -in 'ffmpeg.exe', 'ffprobe.exe' -or $e.Name -like '*.dll') }
+    foreach ($exe in "ffmpeg.exe", "ffprobe.exe") {
+        if (-not (Test-Path "$stage\ffmpeg\$exe")) { throw "$exe no está en la descarga de FFmpeg" }
     }
-} finally { $zip.Dispose() }
-if (-not (Test-Path "$ffDir\ffmpeg.exe")) { throw "ffmpeg.exe no está en $ffZip" }
+}
 
 # ── Deno ──
-Write-Host "Deno"
-$dn = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip"
-Get-File "$dn.sha256sum" "$Tmp\deno.sha"
-Get-File $dn "$Tmp\deno.zip"
-# El .sha256sum de Deno viene en formato Get-FileHash ("Hash : A0C3...").
-$denoHash = [regex]::Match((Get-Content -Raw "$Tmp\deno.sha"), '\b[0-9a-fA-F]{64}\b').Value
-Assert-Hash "$Tmp\deno.zip" $denoHash
-Expand-Archive -Force "$Tmp\deno.zip" $Tmp
-Move-Item -Force "$Tmp\deno.exe" "$Bin\deno.exe"
+Install-Tool "deno" "deno.exe" { param($file, $stage) Expand-Some $file $stage { param($e) $e.Name -eq 'deno.exe' } }
 
-# ── whisper.cpp (motor de transcripción), versión fijada con hash ──
-# Se usa el binario oficial: en las pruebas fue 1,7x más rápido que compilarlo
-# nosotros y elige solo la variante para cada procesador (ggml-cpu-*.dll).
-Write-Host "whisper.cpp"
-$wUrl = "https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.2/whisper-bin-x64.zip"
-$wSha = "49dcc16de826f20bd53d44f947a1ae49dfa81f86cad67a64d80820cb192d674a"
-Get-File $wUrl "$Tmp\whisper.zip"
-Assert-Hash "$Tmp\whisper.zip" $wSha
-$wDir = Join-Path $Bin "whisper"
-Remove-Item -Recurse -Force $wDir -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force $wDir | Out-Null
-$zip = [IO.Compression.ZipFile]::OpenRead("$Tmp\whisper.zip")
-try {
-    foreach ($e in $zip.Entries) {
-        if ($e.Name -eq "whisper-cli.exe" -or ($e.Name -like "*.dll" -and ($e.Name -like "whisper*" -or $e.Name -like "ggml*"))) {
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($e, (Join-Path $wDir $e.Name), $true)
-        }
-    }
-} finally { $zip.Dispose() }
-
-# Runtime de Visual C++ junto a whisper-cli (despliegue app-local, permitido
-# por Microsoft): sin esto, en un Windows limpio salía "falta VCOMP140.DLL".
+# ── CrispASR (motor de transcripción: modelos de Cohere y de Whisper) ──
+# Tres variantes: procesador, procesador antiguo (sin AVX2) y gráfica (Vulkan).
+# Runtime de Visual C++ junto a cada una (despliegue app-local, permitido por
+# Microsoft): sin esto, en un Windows limpio saldría "falta VCOMP140.DLL".
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $vs = & $vswhere -latest -products * -property installationPath
 $redist = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64" -Directory | Select-Object -Last 1
 if (-not $redist) { throw "No se encuentra VC\Redist en Visual Studio Build Tools" }
-foreach ($dll in "Microsoft.VC143.OpenMP\vcomp140.dll", "Microsoft.VC143.CRT\msvcp140.dll",
-                 "Microsoft.VC143.CRT\vcruntime140.dll", "Microsoft.VC143.CRT\vcruntime140_1.dll") {
-    Copy-Item (Join-Path $redist.FullName $dll) $wDir
+New-Item -ItemType Directory -Force (Join-Path $Bin "asr") | Out-Null
+foreach ($kind in "cpu", "legacy", "vulkan") {
+    Install-Tool "asr-$kind" "asr\$kind" {
+        param($file, $stage)
+        $dir = "$stage\asr\$kind"
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        # whisper.dll es una copia exacta de crispasr.dll que el exe no usa.
+        Expand-Some $file $dir { param($e) $e.Name -and $e.Name -notin "crispasr-quantize.exe", "whisper.dll" }
+        if (-not (Test-Path "$dir\crispasr.exe")) { throw "crispasr.exe no está en la descarga" }
+        foreach ($dll in "CRT\msvcp140.dll", "CRT\vcruntime140.dll", "CRT\vcruntime140_1.dll", "OpenMP\vcomp140.dll") {
+            Copy-Item (Join-Path $redist.FullName "Microsoft.VC143.$dll") $dir
+        }
+    }
 }
+# El motor de la 4.0: release.ps1 copia vendor\bin entero al instalador.
+Remove-Item -Recurse -Force (Join-Path $Bin "whisper") -ErrorAction SilentlyContinue
 
 # ── WebView2 (bootstrapper oficial de Microsoft, ~2 MB) ──
 # Windows 11 lo trae siempre y Windows 10 casi siempre; el instalador solo lo
 # usa si falta. Microsoft no publica hash: se comprueba su firma digital.
 Write-Host "WebView2 bootstrapper"
-$wv = Join-Path $Root "vendor\MicrosoftEdgeWebview2Setup.exe"
-Get-File "https://go.microsoft.com/fwlink/p/?LinkId=2124703" $wv
+$wv = Join-Path (Split-Path -Parent $Bin) "MicrosoftEdgeWebview2Setup.exe"
+if (-not (Test-Path $wv)) { Get-File "https://go.microsoft.com/fwlink/p/?LinkId=2124703" $wv }
 $sig = Get-AuthenticodeSignature $wv
 if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch "O=Microsoft Corporation") {
     Remove-Item $wv -Force
@@ -134,4 +154,6 @@ if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch "O=Micr
 
 Remove-Item -Recurse -Force $Tmp
 Write-Host ""
-Get-ChildItem $Bin | ForEach-Object { "{0,-14} {1,8:N1} MB" -f $_.Name, ($_.Length / 1MB) }
+Get-ChildItem $Bin | ForEach-Object {
+    "{0,-14} {1,8:N1} MB" -f $_.Name, ((Get-ChildItem $_.FullName -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)
+}

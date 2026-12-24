@@ -4,12 +4,12 @@
 use std::sync::OnceLock;
 
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct DownloadError {
     /// Identificador estable para que la interfaz reaccione (p. ej. ofrecer cookies).
-    pub category: &'static str,
+    pub category: String,
     pub message: String,
     pub hint: String,
     /// Texto original de yt-dlp, para el log.
@@ -32,20 +32,32 @@ const RULES: &[Rule] = &[
        r"failed to decrypt", r"cannot decrypt .*cookies", r"could not load cookies"],
      "No se pudieron leer las cookies del navegador que elegiste.",
      "Suele pasar porque el navegador está abierto y bloquea su propio archivo de cookies: \
-      ciérralo del todo (revisa que no siga en la bandeja del sistema) y vuelve a intentarlo. \
-      Si sigue sin funcionar, usa un archivo cookies.txt exportado (Cookies → Archivo)."),
+      ciérralo del todo y vuelve a intentarlo. Chrome y Edge ya no dejan leerlas a otros \
+      programas: usa Firefox o un archivo cookies.txt."),
+    ("drm",
+     &[r"drm"],
+     "Este contenido está protegido contra copia (DRM).",
+     "No se puede descargar: es una protección del propio sitio."),
+    ("session",
+     &[r"empty media response", r"account authentication is required", r"log ?in (is )?required",
+       r"login required", r"requires? (login|authentication)", r"use --cookies", r"cookies.*for the authentication"],
+     "El sitio pide que inicies sesión.",
+     "Elige tu sesión (Firefox o un archivo de cookies) y vuelve a intentarlo."),
+    ("no_video",
+     &[r"no video in this post", r"there is no video", r"no video could be found", r"no media found"],
+     "Esa publicación no tiene video.",
+     "Puede que solo tenga fotos o texto."),
     ("bot_check",
      &[r"sign in to confirm.*not a bot", r"confirm you.?re not a bot",
        r"failed to extract any player response", r"please sign in"],
      "El sitio está pidiendo verificar que no eres un bot.",
-     "Abre Cookies y elige el navegador donde tengas la sesión iniciada (por ejemplo Chrome). \
-      Es el arreglo habitual para esto."),
+     "Elige tu sesión (Firefox o un archivo de cookies). Es el arreglo habitual para esto."),
     ("age_restricted",
      &[r"age.?restricted", r"confirm your age", r"inappropriate for some users"],
      "El vídeo tiene restricción de edad.",
      "Activa las cookies de tu navegador con una sesión iniciada y mayor de edad."),
     ("private",
-     &[r"private video", r"video is private", r"login required",
+     &[r"private video", r"video is private",
        r"requested content is not available", r"only available to",
        r"members.?only", r"this post is not available"],
      "El contenido es privado o requiere iniciar sesión.",
@@ -62,7 +74,7 @@ const RULES: &[Rule] = &[
      "El contenido ya no existe o fue eliminado.",
      "Comprueba que el enlace siga funcionando en el navegador."),
     ("forbidden",
-     &[r"http error 403", r"forbidden"],
+     &[r"http error (403|412)", r"forbidden", r"cloudflare"],
      "El servidor rechazó la petición (error 403).",
      "Suele arreglarse activando las cookies del navegador. Si persiste, el motor de descarga \
       se actualiza solo: vuelve a intentarlo en unas horas."),
@@ -117,10 +129,10 @@ pub fn classify(raw: &str) -> DownloadError {
     match hit {
         Some(i) => {
             let (category, _, message, hint) = RULES[i];
-            DownloadError { category, message: message.into(), hint: hint.into(), raw: cleaned }
+            DownloadError { category: category.into(), message: message.into(), hint: hint.into(), raw: cleaned }
         }
         None => DownloadError {
-            category: "unknown",
+            category: "unknown".into(),
             message: "No se pudo procesar este enlace.".into(),
             hint: cleaned.clone(),
             raw: cleaned,
@@ -128,9 +140,15 @@ pub fn classify(raw: &str) -> DownloadError {
     }
 }
 
-/// 403 y bot-check suelen arreglarse solos con otra estrategia de extracción.
-pub fn retry_with_fallback(e: &DownloadError) -> bool {
-    matches!(e.category, "forbidden" | "bot_check")
+/// ¿Puede arreglarse pareciendo un navegador de verdad?
+pub fn try_impersonate(e: &DownloadError) -> bool {
+    matches!(e.category.as_str(), "forbidden" | "bot_check") || e.raw.to_lowercase().contains("rehydration")
+}
+
+/// ¿Huele a que el sitio ha cambiado y el motor se ha quedado viejo?
+/// Lo que depende del usuario (privado, sin red, disco lleno…) no.
+pub fn try_newer_engine(e: &DownloadError) -> bool {
+    matches!(e.category.as_str(), "unknown" | "no_formats" | "forbidden")
 }
 
 #[cfg(test)]
@@ -151,6 +169,10 @@ mod tests {
             ("[Errno 28] No space left on device", "disk_full"),
             ("Could not copy Chrome cookie database", "cookie_decrypt"),
             ("[SSL: CERTIFICATE_VERIFY_FAILED] certificate has expired", "clock"),
+            ("[instagram] abc: Requested content is not available, rate-limit reached or login required", "session"),
+            ("[Instagram] x: Instagram sent an empty media response", "session"),
+            ("ERROR: [x] This video is DRM protected", "drm"),
+            ("Unable to download webpage: HTTP Error 412: Precondition Failed", "forbidden"),
             ("Unable to download webpage: <urlopen error [Errno 11001] getaddrinfo failed>", "network"),
         ];
         for (raw, cat) in cases {
@@ -169,6 +191,6 @@ mod tests {
     fn impersonate_error_is_not_retryable() {
         // El error que vio un usuario real en la 3.2.0 no debe disparar otro reintento.
         let e = classify(r#"Impersonate target "chrome" is not available"#);
-        assert!(!retry_with_fallback(&e));
+        assert!(!try_impersonate(&e));
     }
 }

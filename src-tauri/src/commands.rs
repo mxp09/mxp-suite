@@ -1,237 +1,252 @@
-//! Comandos que la interfaz llama con `invoke(...)`.
+//! Comandos que la interfaz llama con `invoke(...)`. Aquí no hay lógica: solo
+//! se comprueba lo que llega y se pasa al módulo que sabe.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::download::{self, errors::DownloadError, CancelHandle, Request};
+use crate::download::{errors::DownloadError, info, Session};
+use crate::jobs::{Job, NewJob, Queue};
+use crate::proc::{Cancel, CANCELLED};
+use crate::transcribe::{self, export, library, model::Granularity, models};
+use crate::{media, paths, platform, store, tools, update};
 
-#[tauri::command]
-pub async fn tools_status() -> Vec<crate::tools::ToolStatus> {
-    tauri::async_runtime::spawn_blocking(crate::tools::check_all).await.unwrap_or_default()
+/// Trabajo que tarda, fuera del hilo de la ventana.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    tauri::async_runtime::spawn_blocking(f).await.expect("hilo de trabajo")
 }
 
+/// Cancelaciones con nombre: el análisis en curso, la lista abierta, un modelo.
+/// Pedir otro con el mismo nombre cancela el anterior.
+#[derive(Default)]
+pub struct Active(Mutex<HashMap<String, Cancel>>);
+
+impl Active {
+    fn replace(&self, name: &str) -> Cancel {
+        let c = Cancel::default();
+        if let Some(old) = self.0.lock().unwrap().insert(name.into(), c.clone()) {
+            old.cancel();
+        }
+        c
+    }
+    fn stop(&self, name: &str) {
+        if let Some(c) = self.0.lock().unwrap().remove(name) {
+            c.cancel();
+        }
+    }
+}
+
+// ── App ──────────────────────────────────────────────────────────────────────
+
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct AppInfo {
     version: &'static str,
     os: String,
-    data_dir: String,
-    download_dir: String,
+    data_dir: PathBuf,
+    download_dir: PathBuf,
 }
 
 #[tauri::command]
 pub fn app_info() -> AppInfo {
     AppInfo {
         version: env!("CARGO_PKG_VERSION"),
-        os: crate::platform::os_version().0,
-        data_dir: crate::paths::app_data_dir().display().to_string(),
-        download_dir: crate::paths::default_download_dir().display().to_string(),
-    }
-}
-
-/// Descargas en curso, por id, para poder cancelarlas.
-#[derive(Default)]
-pub struct Jobs {
-    next: AtomicU64,
-    running: Mutex<HashMap<u64, CancelHandle>>,
-}
-
-#[derive(Clone, Serialize)]
-struct JobEvent<'a> {
-    id: u64,
-    #[serde(flatten)]
-    progress: &'a download::Progress,
-}
-
-/// Lanza una descarga y devuelve su id. El progreso llega por el evento "download".
-#[tauri::command]
-pub fn download_start(app: AppHandle, jobs: State<'_, Jobs>, request: Request) -> u64 {
-    let id = jobs.next.fetch_add(1, Ordering::Relaxed) + 1;
-    let cancel = CancelHandle::default();
-    jobs.running.lock().unwrap().insert(id, cancel.clone());
-    std::thread::spawn(move || {
-        let emit = |p: &download::Progress| {
-            let _ = app.emit("download", JobEvent { id, progress: p });
-        };
-        let p = download::download(&request, &cancel, &emit);
-        if p.status == "finished" {
-            crate::store::add_history(
-                p.title.as_deref().unwrap_or("Sin título"),
-                &request.url,
-                &request.format,
-                p.file.as_ref().map(|f| f.display().to_string()),
-            );
-        }
-        use tauri::Manager;
-        app.state::<Jobs>().running.lock().unwrap().remove(&id);
-    });
-    id
-}
-
-#[tauri::command]
-pub fn download_cancel(jobs: State<'_, Jobs>, id: u64) {
-    if let Some(c) = jobs.running.lock().unwrap().get(&id) {
-        c.cancel();
+        os: platform::os_version().0,
+        data_dir: paths::app_data_dir(),
+        download_dir: paths::default_download_dir(),
     }
 }
 
 #[tauri::command]
-pub async fn video_info(
-    url: String,
-    cookies_browser: Option<String>,
-    cookies_file: Option<String>,
-) -> Result<download::Info, DownloadError> {
-    tauri::async_runtime::spawn_blocking(move || {
-        download::info(&url, cookies_browser.as_deref(), cookies_file.as_deref().map(std::path::Path::new))
-    })
-    .await
-    .expect("hilo de info")
-}
-
-#[derive(Serialize)]
-pub struct Playlist {
-    urls: Vec<String>,
-    title: Option<String>,
-}
-
-#[tauri::command]
-pub async fn playlist_expand(
-    url: String,
-    cookies_browser: Option<String>,
-    cookies_file: Option<String>,
-) -> Result<Playlist, DownloadError> {
-    tauri::async_runtime::spawn_blocking(move || {
-        download::expand_playlist(&url, cookies_browser.as_deref(), cookies_file.as_deref().map(std::path::Path::new), 500)
-            .map(|(urls, title)| Playlist { urls, title })
-    })
-    .await
-    .expect("hilo de playlist")
+pub async fn tools_status() -> Vec<tools::ToolStatus> {
+    blocking(tools::check_all).await
 }
 
 #[tauri::command]
 pub fn settings_load() -> serde_json::Value {
-    crate::store::load_settings()
+    store::load_settings()
 }
 
 #[tauri::command]
 pub fn settings_save(settings: serde_json::Value) {
-    crate::store::save_settings(&settings)
+    store::save_settings(&settings)
 }
 
 #[tauri::command]
-pub fn history_list() -> Vec<crate::store::HistoryEntry> {
-    crate::store::history()
+pub fn history_list() -> Vec<store::HistoryEntry> {
+    store::history()
 }
 
 #[tauri::command]
 pub fn history_clear() {
-    crate::store::clear_history()
+    store::clear_history()
 }
 
-// ── Transcripción ─────────────────────────────────────────────────────────────
-
-use crate::transcribe::{self, export, model::Granularity, models};
-
-#[derive(Default)]
-pub struct Transcriptions {
-    running: Mutex<HashMap<u64, transcribe::Cancel>>,
-    done: Mutex<HashMap<u64, transcribe::model::Transcript>>,
-    models: Mutex<HashMap<String, Arc<AtomicBool>>>,
+/// Abre un resultado con su programa. Solo multimedia y documentos: la
+/// interfaz nunca puede usar esto para ejecutar un programa.
+#[tauri::command]
+pub fn open_file(app: AppHandle, path: PathBuf) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let ext = path.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    if media::media_type(&path).is_none() && !export::FORMATS.contains(&ext.as_str()) {
+        return Err("Ese tipo de archivo no se abre desde aquí.".into());
+    }
+    if !path.is_file() {
+        return Err("El archivo ya no está en su sitio.".into());
+    }
+    app.opener().open_path(path.display().to_string(), None::<&str>).map_err(|e| e.to_string())
 }
 
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+// ── Enlaces ──────────────────────────────────────────────────────────────────
+
+/// Título y miniatura casi al instante (None si el sitio no lo ofrece).
+#[tauri::command]
+pub async fn link_quick(url: String) -> Option<info::Info> {
+    blocking(move || info::quick(&url)).await
+}
+
+/// Análisis completo. Al pedir otro enlace, el anterior se corta.
+#[tauri::command]
+pub async fn link_analyze(active: State<'_, Active>, url: String, session: Session) -> Result<info::Info, DownloadError> {
+    let cancel = active.replace("analyze");
+    blocking(move || info::analyze(&url, &session, &cancel)).await
+}
 
 #[derive(Clone, Serialize)]
-struct SentenceOut {
-    start: f64,
-    end: f64,
-    text: String,
+struct PlaylistEvent {
+    url: String,
+    items: Vec<info::Entry>,
+    done: bool,
+    error: Option<DownloadError>,
 }
 
-#[derive(Clone, Serialize)]
-struct TranscriptEvent {
-    id: u64,
-    /// running | done | error | cancelled
-    status: &'static str,
-    message: String,
-    percent: f64,
-    source: Option<String>,
-    language: Option<String>,
-    duration: Option<f64>,
-    sentences: Option<Vec<SentenceOut>>,
+/// Recorre una lista; los videos llegan en tandas por el evento "playlist".
+#[tauri::command]
+pub fn playlist_open(app: AppHandle, active: State<'_, Active>, url: String, session: Session) {
+    let cancel = active.replace("playlist");
+    std::thread::spawn(move || {
+        let mut batch = Vec::new();
+        let mut last = std::time::Instant::now();
+        let send = |items, done, error| {
+            let _ = app.emit("playlist", PlaylistEvent { url: url.clone(), items, done, error });
+        };
+        let r = info::playlist(&url, &session, &cancel, &mut |e| {
+            batch.push(e);
+            if last.elapsed().as_millis() > 200 {
+                last = std::time::Instant::now();
+                send(std::mem::take(&mut batch), false, None);
+            }
+        });
+        if !cancel.is_set() {
+            send(batch, true, r.err());
+        }
+    });
 }
+
+#[tauri::command]
+pub fn playlist_close(active: State<'_, Active>) {
+    active.stop("playlist");
+}
+
+// ── Cola ─────────────────────────────────────────────────────────────────────
+
+type SharedQueue<'a> = State<'a, Arc<Queue>>;
+
+#[tauri::command]
+pub fn queue_list(q: SharedQueue) -> Vec<Job> {
+    q.list()
+}
+
+#[tauri::command]
+pub fn queue_add(q: SharedQueue, jobs: Vec<NewJob>) -> Vec<u64> {
+    q.add(jobs)
+}
+
+#[tauri::command]
+pub fn queue_cancel(q: SharedQueue, ids: Vec<u64>) {
+    q.cancel(&ids)
+}
+
+#[tauri::command]
+pub fn queue_retry(q: SharedQueue, ids: Vec<u64>, session: Option<Session>) {
+    q.retry(&ids, session)
+}
+
+#[tauri::command]
+pub fn queue_remove(q: SharedQueue, ids: Vec<u64>) {
+    q.remove(&ids)
+}
+
+// ── Transcripciones ──────────────────────────────────────────────────────────
 
 #[tauri::command]
 pub fn transcribe_languages() -> Vec<(&'static str, &'static str)> {
     transcribe::LANGUAGES.to_vec()
 }
 
+/// Nombre de la gráfica con la que se transcribe, si la hay.
 #[tauri::command]
-pub fn transcribe_start(app: AppHandle, jobs: State<'_, Jobs>, tr: State<'_, Transcriptions>, options: transcribe::Options) -> u64 {
-    let id = jobs.next.fetch_add(1, Ordering::Relaxed) + 1;
-    let cancel = transcribe::Cancel::default();
-    tr.running.lock().unwrap().insert(id, cancel.clone());
-    std::thread::spawn(move || {
-        use tauri::Manager;
-        let ev = |status, message: String, percent| TranscriptEvent {
-            id, status, message, percent, source: None, language: None, duration: None, sentences: None,
-        };
-        let result = transcribe::transcribe(&options, &cancel, &|msg, pct| {
-            let _ = app.emit("transcribe", ev("running", msg.to_string(), pct));
-        });
-        let state = app.state::<Transcriptions>();
-        state.running.lock().unwrap().remove(&id);
-        let out = match result {
-            Ok(t) => {
-                let mut e = ev("done", "Listo".into(), 100.0);
-                e.sentences = Some(t.sentences().iter().map(|s| SentenceOut { start: s.start, end: s.end, text: s.text() }).collect());
-                e.source = Some(t.source.clone());
-                e.language = Some(t.language.clone());
-                e.duration = Some(t.duration);
-                state.done.lock().unwrap().insert(id, t);
-                e
-            }
-            Err(msg) if msg == "cancelado" => ev("cancelled", msg, 0.0),
-            Err(msg) => {
-                tracing::error!("Transcripción fallida: {msg}");
-                ev("error", msg, 0.0)
-            }
-        };
-        let _ = app.emit("transcribe", out);
-    });
-    id
+pub async fn transcribe_gpu() -> Option<&'static str> {
+    blocking(transcribe::gpu).await
 }
 
 #[tauri::command]
-pub fn transcribe_cancel(tr: State<'_, Transcriptions>, id: u64) {
-    if let Some(c) = tr.running.lock().unwrap().get(&id) {
-        c.cancel();
-    }
+pub async fn library_list(query: String) -> Vec<library::Meta> {
+    blocking(move || library::list(&query)).await
 }
 
-/// Exporta. `edits` = texto de cada frase tal como lo dejó el usuario en el editor.
+#[derive(Serialize)]
+pub struct Sentence {
+    start: f64,
+    end: f64,
+    text: String,
+}
+
 #[tauri::command]
-pub fn transcribe_export(
-    tr: State<'_, Transcriptions>,
-    id: u64,
-    format: String,
-    path: String,
-    granularity: Option<Granularity>,
-    stamps: bool,
-    edits: Option<Vec<String>>,
-) -> Result<(), String> {
-    let mut map = tr.done.lock().unwrap();
-    let t = map.get_mut(&id).ok_or("Esa transcripción ya no está en memoria.")?;
-    if let Some(e) = edits {
-        t.apply_edits(&e);
-    }
-    let g = granularity.unwrap_or_else(|| export::default_granularity(&format));
-    export::export(t, &format, std::path::Path::new(&path), g, stamps)
+pub async fn library_open(id: String) -> Result<Vec<Sentence>, String> {
+    blocking(move || Ok(library::open(&id)?.sentences().iter().map(|s| Sentence { start: s.start, end: s.end, text: s.text() }).collect())).await
+}
+
+#[tauri::command]
+pub async fn library_edit(id: String, sentence: usize, text: String) -> Result<(), String> {
+    blocking(move || library::edit(&id, sentence, &text)).await
+}
+
+#[tauri::command]
+pub async fn library_delete(ids: Vec<String>) -> Result<(), String> {
+    blocking(move || library::delete(&ids)).await
+}
+
+/// Exporta una (a `path`) o varias (dentro de la carpeta `path`, con su título).
+#[tauri::command]
+pub async fn library_export(ids: Vec<String>, format: String, path: PathBuf, granularity: Option<Granularity>, stamps: bool) -> Result<(), String> {
+    blocking(move || {
+        let g = granularity.unwrap_or_else(|| export::default_granularity(&format));
+        let many = path.is_dir();
+        for id in &ids {
+            let t = library::open(id)?;
+            let to = if many { crate::download::unique(&path.join(format!("{}.{format}", safe_name(&t.source)))) } else { path.clone() };
+            // El formato manda sobre la extensión: esto solo escribe documentos.
+            if !export::FORMATS.contains(&format.as_str()) || !has_extension(&to, &format) {
+                return Err("El nombre del archivo no corresponde al formato elegido.".into());
+            }
+            export::export(&t, &format, &to, g, stamps)?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+fn has_extension(p: &Path, ext: &str) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))
+}
+
+fn safe_name(title: &str) -> String {
+    let s: String = title.chars().map(|c| if c.is_control() || "\\/:*?\"<>|".contains(c) { '_' } else { c }).take(120).collect();
+    let s = s.trim().trim_end_matches('.');
+    if s.is_empty() { "transcripción".into() } else { s.into() }
 }
 
 #[tauri::command]
@@ -250,34 +265,30 @@ struct ModelEvent {
 }
 
 #[tauri::command]
-pub fn model_download(app: AppHandle, tr: State<'_, Transcriptions>, key: String) {
-    let flag = Arc::new(AtomicBool::new(false));
-    tr.models.lock().unwrap().insert(key.clone(), flag.clone());
+pub fn model_download(app: AppHandle, active: State<'_, Active>, key: String) {
+    let cancel = active.replace(&format!("model:{key}"));
     std::thread::spawn(move || {
-        use tauri::Manager;
-        let last = std::cell::Cell::new(std::time::Instant::now());
-        let res = models::download(&key, &flag, &|done, total| {
-            // Como mucho 4 avisos por segundo: un modelo de 3 GB son miles de trozos.
-            if last.get().elapsed().as_millis() > 250 {
-                last.set(std::time::Instant::now());
-                let _ = app.emit("model", ModelEvent { key: key.clone(), status: "downloading", done, total, error: None });
+        let send = |status, done, total, error| {
+            let _ = app.emit("model", ModelEvent { key: key.clone(), status, done, total, error });
+        };
+        let mut last = std::time::Instant::now();
+        let r = models::download(&key, &cancel, &mut |done, total| {
+            if last.elapsed().as_millis() > 250 {
+                last = std::time::Instant::now();
+                send("downloading", done, total, None);
             }
         });
-        app.state::<Transcriptions>().models.lock().unwrap().remove(&key);
-        let (status, error) = match res {
-            Ok(()) => ("done", None),
-            Err(e) if e == "cancelado" => ("cancelled", None),
-            Err(e) => ("error", Some(e)),
-        };
-        let _ = app.emit("model", ModelEvent { key, status, done: 0, total: 0, error });
+        match r {
+            Ok(()) => send("done", 0, 0, None),
+            Err(e) if e == CANCELLED => send("cancelled", 0, 0, None),
+            Err(e) => send("error", 0, 0, Some(e)),
+        }
     });
 }
 
 #[tauri::command]
-pub fn model_cancel(tr: State<'_, Transcriptions>, key: String) {
-    if let Some(f) = tr.models.lock().unwrap().get(&key) {
-        f.store(true, Ordering::Relaxed);
-    }
+pub fn model_cancel(active: State<'_, Active>, key: String) {
+    active.stop(&format!("model:{key}"));
 }
 
 #[tauri::command]
@@ -285,61 +296,14 @@ pub fn model_delete(key: String) -> Result<(), String> {
     models::delete(&key).map_err(|e| e.to_string())
 }
 
-// ── Convertir y comprimir ─────────────────────────────────────────────────────
+// ── Actualizaciones ──────────────────────────────────────────────────────────
 
 #[derive(Default)]
-pub struct MediaJobs(Mutex<HashMap<u64, crate::media::Cancel>>);
-
-#[derive(Clone, Serialize)]
-struct MediaEvent {
-    id: u64,
-    /// running | done | error | cancelled
-    status: &'static str,
-    percent: f64,
-    file: Option<String>,
-    error: Option<String>,
-}
+pub struct Updates(Mutex<Option<update::UpdateInfo>>);
 
 #[tauri::command]
-pub fn media_start(app: AppHandle, jobs: State<'_, Jobs>, media: State<'_, MediaJobs>, job: crate::media::Job) -> u64 {
-    let id = jobs.next.fetch_add(1, Ordering::Relaxed) + 1;
-    let cancel = crate::media::Cancel::default();
-    media.0.lock().unwrap().insert(id, cancel.clone());
-    std::thread::spawn(move || {
-        use tauri::Manager;
-        let last = std::cell::Cell::new(std::time::Instant::now());
-        let r = crate::media::process(&job, &cancel, &|pct| {
-            if last.get().elapsed().as_millis() > 200 {
-                last.set(std::time::Instant::now());
-                let _ = app.emit("media", MediaEvent { id, status: "running", percent: pct * 100.0, file: None, error: None });
-            }
-        });
-        app.state::<MediaJobs>().0.lock().unwrap().remove(&id);
-        let ev = match r {
-            Ok(f) => MediaEvent { id, status: "done", percent: 100.0, file: Some(f.display().to_string()), error: None },
-            Err(e) if e == "cancelado" => MediaEvent { id, status: "cancelled", percent: 0.0, file: None, error: None },
-            Err(e) => MediaEvent { id, status: "error", percent: 0.0, file: None, error: Some(e) },
-        };
-        let _ = app.emit("media", ev);
-    });
-    id
-}
-
-#[tauri::command]
-pub fn media_cancel(media: State<'_, MediaJobs>, id: u64) {
-    if let Some(c) = media.0.lock().unwrap().get(&id) {
-        c.cancel();
-    }
-}
-
-// ── Actualizaciones ───────────────────────────────────────────────────────────
-
-#[derive(Default)]
-pub struct Updates(Mutex<Option<crate::update::UpdateInfo>>);
-
-#[tauri::command]
-pub async fn update_check(updates: State<'_, Updates>) -> Result<Option<crate::update::UpdateInfo>, String> {
-    let found = tauri::async_runtime::spawn_blocking(crate::update::check_app).await.map_err(|e| e.to_string())??;
+pub async fn update_check(updates: State<'_, Updates>) -> Result<Option<update::UpdateInfo>, String> {
+    let found = blocking(update::check_app).await?;
     *updates.0.lock().unwrap() = found.clone();
     Ok(found)
 }
@@ -347,8 +311,15 @@ pub async fn update_check(updates: State<'_, Updates>) -> Result<Option<crate::u
 #[tauri::command]
 pub async fn update_install(app: AppHandle, updates: State<'_, Updates>) -> Result<(), String> {
     let info = updates.0.lock().unwrap().clone().ok_or("No hay ninguna actualización pendiente.")?;
-    tauri::async_runtime::spawn_blocking(move || crate::update::install_app(&info)).await.map_err(|e| e.to_string())??;
+    let handle = app.clone();
+    blocking(move || {
+        update::install_app(&info, &mut |done, total| {
+            let _ = handle.emit("update", (done, total));
+        })
+    })
+    .await?;
     // El instalador no puede sustituir un .exe abierto: la app se cierra ya.
+    app.state::<Arc<Queue>>().save();
     app.exit(0);
     Ok(())
 }

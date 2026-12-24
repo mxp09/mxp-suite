@@ -1,0 +1,44 @@
+{
+  "yt-dlp": {
+    "repo": "yt-dlp/yt-dlp",
+    "version": "2026.12.12",
+    "asset": "yt-dlp_win\\.zip",
+    "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_win.zip",
+    "sha256": "838224680e56894d2873fad6441c29a6f52641d96f7ecfd03dd3c799be53a9d7"
+  },
+  "deno": {
+    "repo": "denoland/deno",
+    "version": "v2.9.10",
+    "asset": "deno-x86_64-pc-windows-msvc\\.zip",
+    "url": "https://github.com/denoland/deno/releases/download/v2.9.10/deno-x86_64-pc-windows-msvc.zip",
+    "sha256": "a450f28de01bcad49005eb4a1963883e871c19a0a1f642292882e5d079f3482d"
+  },
+  "ffmpeg": {
+    "repo": "BtbN/FFmpeg-Builds",
+    "version": "autobuild-2026-11-30-12-45",
+    "asset": "ffmpeg-n8\\.1.*-win64-gpl-shared-8\\.1\\.zip",
+    "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n8.1.3-1018-g945159fc5b-win64-gpl-shared-8.1.zip",
+    "sha256": "c857d67074b27ebbe31f22aaffea840dbf471d199c141b7fa89f1f18c28c4022"
+  },
+  "asr-cpu": {
+    "repo": "CrispStrobe/CrispASR",
+    "version": "v0.8.61",
+    "asset": "crispasr-windows-x86_64-cpu\\.zip",
+    "url": "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.61/crispasr-windows-x86_64-cpu.zip",
+    "sha256": "35dcb2920a5b0f8f2f9c4f70245baa3ba02b3ad67658e6415273898bb9ae7dee"
+  },
+  "asr-legacy": {
+    "repo": "CrispStrobe/CrispASR",
+    "version": "v0.8.61",
+    "asset": "crispasr-windows-x86_64-cpu-legacy\\.zip",
+    "url": "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.61/crispasr-windows-x86_64-cpu-legacy.zip",
+    "sha256": "19bcba787ba12519819cf988fc642871e598322b5ac7399d1f65599c6c6e123e"
+  },
+  "asr-vulkan": {
+    "repo": "CrispStrobe/CrispASR",
+    "version": "v0.8.61",
+    "asset": "crispasr-windows-x86_64-vulkan\\.zip",
+    "url": "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.61/crispasr-windows-x86_64-vulkan.zip",
+    "sha256": "528de6bcf1c98691a7c6900ab2599c194725b62613b77429ea534b43b70a8071"
+  }
+}

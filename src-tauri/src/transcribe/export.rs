@@ -234,7 +234,7 @@ mod tests {
     #[test]
     fn csv_has_bom_and_quotes() {
         let mut t = sample();
-        t.apply_edits(&["Hola, \"mundo\".".into(), "Esto sigue".into(), "Tras pausa.".into()]);
+        t.edit(0, "Hola, \"mundo\".").unwrap();
         let csv = render_text(&t, "csv", Granularity::Sentence, true).unwrap();
         assert!(csv.starts_with('\u{feff}'));
         assert!(csv.contains("\"Hola, \"\"mundo\"\".\""));

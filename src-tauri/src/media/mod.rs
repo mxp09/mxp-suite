@@ -1,17 +1,19 @@
-//! Convertir y comprimir video, audio e imágenes con FFmpeg.
-//! Port de core/engines/video_audio.py, images.py y gpu.py de la 3.x.
+//! Convertir, comprimir, cortar y subtitular video, audio e imágenes con FFmpeg.
+//!
+//! Regla principal: si no hace falta recodificar, no se recodifica. Copiar es
+//! unas 20 veces más rápido y no pierde calidad.
 
 pub mod gpu;
 
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::process::Command;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use crate::platform;
+use crate::download::unique;
+use crate::proc::{self, Cancel, TempDir, CANCELLED};
 use crate::tools::{self, Tool};
+use crate::transcribe::{export, library, model::Granularity};
 
 pub const VIDEO_EXT: &[&str] = &["mp4", "mkv", "mov", "avi", "webm", "wmv", "flv", "m4v", "mpg", "mpeg", "3gp", "ts", "mts"];
 pub const AUDIO_EXT: &[&str] = &["mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "wma", "aiff", "alac"];
@@ -37,192 +39,294 @@ pub fn media_type(path: &Path) -> Option<MediaType> {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Job {
+    #[serde(default)]
     pub input: PathBuf,
     /// Formato destino: "mp4", "mp4 (hevc)", "webm (av1)", "mp3", "webp"…
-    /// Vacío = el mismo formato que el original (comprimir sin convertir).
+    /// Vacío = el mismo formato que el original.
     #[serde(default)]
     pub format: String,
     /// none | medium | high | extreme
     #[serde(default = "none")]
     pub level: String,
     /// Peso máximo en MB (WhatsApp, Discord…). Solo video.
+    #[serde(default)]
     pub target_mb: Option<f64>,
     /// None = junto al original.
+    #[serde(default)]
     pub output_dir: Option<PathBuf>,
+    /// Quedarse solo con este tramo, en segundos.
+    #[serde(default)]
+    pub start: Option<f64>,
+    #[serde(default)]
+    pub end: Option<f64>,
+    /// Transcripción de la biblioteca que se incrusta como subtítulos.
+    #[serde(default)]
+    pub subtitles: Option<String>,
+    #[serde(default)]
+    pub style: SubtitleStyle,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SubtitleStyle {
+    /// small | medium | large
+    #[serde(default)]
+    pub size: String,
+    /// bottom | middle | top
+    #[serde(default)]
+    pub position: String,
+    #[serde(default)]
+    pub yellow: bool,
+    /// Caja oscura detrás en vez de borde.
+    #[serde(default)]
+    pub boxed: bool,
 }
 
 fn none() -> String {
     "none".into()
 }
 
-/// Proceso ffmpeg en curso, para poder cancelarlo.
-#[derive(Clone, Default)]
-pub struct Cancel(Arc<Mutex<(bool, Option<u32>)>>);
-
-impl Cancel {
-    pub fn cancel(&self) {
-        let mut g = self.0.lock().unwrap();
-        g.0 = true;
-        if let Some(pid) = g.1 {
-            platform::kill_tree(pid);
-        }
-    }
-    fn is_set(&self) -> bool {
-        self.0.lock().unwrap().0
-    }
+fn v(args: &[&str]) -> Vec<String> {
+    args.iter().map(|x| x.to_string()).collect()
 }
 
-fn ffmpeg() -> Result<PathBuf, String> {
-    tools::check(Tool::Ffmpeg).path.ok_or_else(|| "FFmpeg no funciona en este PC; reinstala MXP Suite.".into())
+/// Lo que hay dentro del archivo.
+#[derive(Debug, Default)]
+struct Probe {
+    duration: f64,
+    bytes: u64,
+    video: String,
+    audio: String,
 }
 
-fn hms(s: &str) -> Option<f64> {
-    let p: Vec<f64> = s.trim().split(':').map(|x| x.parse().ok()).collect::<Option<_>>()?;
-    (p.len() == 3).then(|| p[0] * 3600.0 + p[1] * 60.0 + p[2])
+fn probe(input: &Path) -> Result<Probe, String> {
+    let mut cmd = Command::new(tools::path(Tool::Ffprobe)?);
+    cmd.args(["-v", "error", "-of", "json", "-show_entries", "format=duration,size:stream=codec_type,codec_name:stream_disposition=attached_pic"]).arg(input);
+    let mut out = String::new();
+    proc::run(&mut cmd, &Cancel::default(), &mut |l| {
+        out.push_str(l);
+        true
+    })?;
+    let j: serde_json::Value = serde_json::from_str(&out).map_err(|_| "No se pudo leer el archivo: está dañado o no es compatible.")?;
+    let num = |k: &str| j["format"][k].as_str().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+    let codec = |kind: &str| {
+        j["streams"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            // La carátula de un MP3 también es "video": no cuenta.
+            .find(|s| s["codec_type"] == kind && s["disposition"]["attached_pic"] != 1)
+            .and_then(|s| s["codec_name"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    Ok(Probe { duration: num("duration"), bytes: num("size") as u64, video: codec("video"), audio: codec("audio") })
 }
 
 /// La línea de ffmpeg que de verdad explica el fallo.
 fn relevant_error(lines: &[String]) -> String {
-    let keys = ["Error", "error", "Invalid", "No such", "failed", "unable", "Unknown encoder", "not supported"];
+    let keys = ["error", "invalid", "no such", "failed", "unable", "unknown encoder", "not supported"];
     lines
         .iter()
         .rev()
-        .find(|l| keys.iter().any(|k| l.contains(k)))
+        .find(|l| keys.iter().any(|k| l.to_lowercase().contains(k)))
         .or(lines.last())
         .cloned()
         .unwrap_or_else(|| "error desconocido".into())
 }
 
-/// Ejecuta ffmpeg informando del avance (0–1) a partir de "Duration" y "time=".
-fn run(args: &[String], cancel: &Cancel, on: &dyn Fn(f64)) -> Result<(), String> {
-    let mut cmd = Command::new(ffmpeg()?);
-    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-    platform::hide_console(&mut cmd);
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-    cancel.0.lock().unwrap().1 = Some(child.id());
-    let (mut total, mut lines) = (None, Vec::new());
-    let re_dur = regex::Regex::new(r"Duration:\s*([\d:.]+)").unwrap();
-    let re_time = regex::Regex::new(r"time=\s*([\d:.]+)").unwrap();
-    // ffmpeg separa el progreso con \r: se leen trozos y se parte por ambos.
-    let mut reader = BufReader::new(child.stderr.take().expect("stderr"));
-    let mut buf = Vec::new();
-    while reader.read_until(b'\r', &mut buf).map(|n| n > 0).unwrap_or(false) {
-        for line in String::from_utf8_lossy(&buf).split(['\r', '\n']).filter(|l| !l.trim().is_empty()) {
-            if total.is_none() {
-                total = re_dur.captures(line).and_then(|c| hms(&c[1]));
-            }
-            if let (Some(t), Some(c)) = (total, re_time.captures(line)) {
-                if let Some(cur) = hms(&c[1]) {
-                    on((cur / t).clamp(0.0, 1.0));
-                }
-            }
-            lines.push(line.to_string());
-            if lines.len() > 40 {
-                lines.remove(0);
+/// Un trabajo en marcha: lo que comparten todas las llamadas a ffmpeg.
+struct Run<'a> {
+    job: &'a Job,
+    seconds: f64,
+    cancel: &'a Cancel,
+    on: &'a mut dyn FnMut(f64),
+    /// Carpeta desde la que corre ffmpeg (los subtítulos van con ruta relativa).
+    cwd: Option<PathBuf>,
+}
+
+impl Run<'_> {
+    /// `-ss/-to` delante de `-i`: salta directo al tramo, sin leer lo anterior.
+    fn input(&self) -> Vec<String> {
+        let mut a = vec![];
+        for (flag, t) in [("-ss", self.job.start), ("-to", self.job.end)] {
+            if let Some(t) = t {
+                a.extend([flag.to_string(), t.to_string()]);
             }
         }
-        buf.clear();
+        a.extend(["-i".into(), self.job.input.display().to_string()]);
+        a
     }
-    let status = child.wait().map_err(|e| e.to_string())?;
-    cancel.0.lock().unwrap().1 = None;
-    if cancel.is_set() {
-        return Err("cancelado".into());
+
+    /// Ejecuta ffmpeg hacia `out`. Si falla o se cancela, no deja nada a medias.
+    fn ffmpeg(&mut self, args: &[String], out: &Path) -> Result<(), String> {
+        let mut cmd = Command::new(tools::path(Tool::Ffmpeg)?);
+        cmd.args(["-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1"]).args(args).arg(out);
+        if let Some(d) = &self.cwd {
+            cmd.current_dir(d);
+        }
+        let (seconds, on) = (self.seconds, &mut *self.on);
+        let r = proc::run(&mut cmd, self.cancel, &mut |l| {
+            if let Some(us) = l.strip_prefix("out_time_us=").and_then(|x| x.parse::<f64>().ok()) {
+                if seconds > 0.0 {
+                    on((us / 1e6 / seconds).clamp(0.0, 1.0));
+                }
+            }
+            // El resto del bloque de progreso son líneas clave=valor sin espacios.
+            l.split_once('=').is_some_and(|(k, _)| !k.contains(' '))
+        });
+        let r = r.and_then(|e| if e.ok { Ok(()) } else { Err(relevant_error(&e.tail)) });
+        if r.is_err() {
+            let _ = std::fs::remove_file(out);
+        }
+        r
     }
-    if status.success() {
-        Ok(())
-    } else {
-        Err(relevant_error(&lines))
+
+    /// Nombre de salida que nunca pisa un archivo: "video_comprimido (2).mp4".
+    fn out(&self, suffix: &str, ext: &str) -> PathBuf {
+        let j = self.job;
+        let dir = j.output_dir.clone().unwrap_or_else(|| j.input.parent().map(Path::to_path_buf).unwrap_or_default());
+        let cut = if j.start.is_some() || j.end.is_some() { "_corte" } else { "" };
+        let stem = j.input.file_stem().unwrap_or_default().to_string_lossy();
+        unique(&dir.join(format!("{stem}{cut}{suffix}.{ext}")))
     }
 }
 
-fn s(v: &[&str]) -> Vec<String> {
-    v.iter().map(|x| x.to_string()).collect()
+/// Reduce hasta `short` píxeles por el lado corto, sea horizontal o vertical.
+fn scale(short: u32) -> String {
+    format!("scale=w='if(gt(iw,ih),-2,min({short},iw))':h='if(gt(iw,ih),min({short},ih),-2)'")
 }
 
-/// Nombre de salida que nunca pisa un archivo existente: "video_comprimido (2).mp4".
-fn output_path(job: &Job, suffix: &str, ext: &str) -> PathBuf {
-    let dir = job.output_dir.clone().unwrap_or_else(|| job.input.parent().map(Path::to_path_buf).unwrap_or_default());
-    let stem = job.input.file_stem().unwrap_or_default().to_string_lossy();
-    let mut p = dir.join(format!("{stem}{suffix}.{ext}"));
-    let mut n = 2;
-    while p.exists() {
-        p = dir.join(format!("{stem}{suffix} ({n}).{ext}"));
-        n += 1;
-    }
-    p
-}
-
-fn duration_of(input: &Path) -> Option<f64> {
-    let probe = tools::check(Tool::Ffprobe).path?;
-    let mut cmd = Command::new(probe);
-    cmd.args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"]).arg(input);
-    platform::hide_console(&mut cmd);
-    String::from_utf8_lossy(&cmd.output().ok()?.stdout).trim().parse().ok()
-}
-
-/// CRF y escalado por nivel de compresión (los mismos de la 3.x).
-fn level_params(level: &str) -> (&'static str, Option<&'static str>) {
+/// Calidad (CRF) y tamaño por nivel de compresión.
+fn level_params(level: &str) -> (u32, Option<u32>) {
     match level {
-        "medium" => ("28", None),
-        "high" => ("32", Some("scale='min(1280,iw)':-2")),
-        "extreme" => ("36", Some("scale='min(854,iw)':-2")),
-        _ => ("22", None),
+        "medium" => (28, None),
+        "high" => (32, Some(720)),
+        "extreme" => (36, Some(480)),
+        _ => (22, None),
     }
 }
 
-fn video(job: &Job, cancel: &Cancel, on: &dyn Fn(f64)) -> Result<PathBuf, String> {
-    let src_ext = job.input.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-    let fmt = if job.format.is_empty() { src_ext.clone() } else { job.format.to_lowercase() };
-    if let Some(mb) = job.target_mb {
-        return video_to_size(job, mb, cancel, on);
+/// ¿Cabe este códec en el contenedor sin recodificar?
+fn fits(container: &str, wanted: &str, video: &str, audio: &str) -> (bool, bool) {
+    let audio_ok = |list: &[&str]| audio.is_empty() || list.contains(&audio);
+    match container {
+        "mkv" => (true, true),
+        "webm" => (video == wanted, audio_ok(&["opus", "vorbis"])),
+        // MP4 significa "se ve en todas partes": solo H.264 (o HEVC si se pidió).
+        "mp4" | "m4v" => (video == wanted, audio_ok(&["aac", "mp3"])),
+        "mov" => (matches!(video, "h264" | "hevc" | "prores"), audio_ok(&["aac", "pcm_s16le", "alac"])),
+        _ => (false, false),
     }
+}
+
+fn subtitle_filter(j: &Job, id: &str, dir: &Path) -> Result<String, String> {
+    let mut t = library::open(id)?;
+    // Si además se corta, los tiempos se cuentan desde el inicio del corte.
+    let (from, to) = (j.start.unwrap_or(0.0), j.end.unwrap_or(f64::MAX));
+    let mut spans: Vec<_> = std::mem::take(&mut t.words);
+    spans.retain(|w| w.end > from && w.start < to);
+    if from > 0.0 || to < f64::MAX {
+        t.edits.clear();
+    }
+    for w in &mut spans {
+        (w.start, w.end) = ((w.start - from).max(0.0), w.end - from);
+    }
+    t.words = spans;
+    export::export(&t, "srt", &dir.join("subs.srt"), Granularity::Subtitle, true)?;
+    let st = &j.style;
+    let size = match st.size.as_str() { "small" => 14, "large" => 24, _ => 18 };
+    let align = match st.position.as_str() { "top" => 8, "middle" => 5, _ => 2 };
+    let color = if st.yellow { "&H0000E6FF" } else { "&H00FFFFFF" };
+    let edge = if st.boxed { "BorderStyle=3,Outline=3,OutlineColour=&H60000000" } else { "BorderStyle=1,Outline=1.5,OutlineColour=&H00000000" };
+    Ok(format!("subtitles=subs.srt:force_style='FontName=Arial,Bold=1,Fontsize={size},Alignment={align},MarginV=20,PrimaryColour={color},Shadow=0,{edge}'"))
+}
+
+fn video(r: &mut Run, p: &Probe) -> Result<PathBuf, String> {
+    let j = r.job;
+    let src_ext = j.input.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    let fmt = if j.format.is_empty() { src_ext } else { j.format.to_lowercase() };
     // Video → MP3/WAV/…: sacar el audio, que es lo que se busca.
     if AUDIO_EXT.contains(&fmt.as_str()) {
-        return audio(job, cancel, on);
+        return audio(r, p);
+    }
+    if fmt == "gif" {
+        return gif(r);
     }
     let (container, codec) = match fmt.as_str() {
         "mp4 (hevc)" => ("mp4", "hevc"),
         "webm" => ("webm", "vp9"),
         "webm (av1)" => ("webm", "av1"),
-        "gif" => ("gif", "gif"),
         other => (other, "h264"),
     };
-    let suffix = if job.level == "none" { "" } else { "_comprimido" };
-    let out = output_path(job, suffix, container);
-    if codec == "gif" {
-        // GIF: 12 fps y 480 px con paleta propia; si no, pesa una barbaridad.
-        let args = vec!["-y".into(), "-i".into(), job.input.display().to_string(), "-vf".into(),
-            "fps=12,scale='min(480,iw)':-2:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse".into(), out.display().to_string()];
-        return run(&args, cancel, on).map(|_| out);
+    let tmp = TempDir::new("subs")?;
+    let mut filters = vec![];
+    if let Some(id) = &j.subtitles {
+        filters.push(subtitle_filter(j, id, &tmp.0)?);
+        r.cwd = Some(tmp.0.clone());
     }
-    let (crf, scale) = level_params(&job.level);
-    let audio: Vec<String> = match codec {
-        "vp9" | "av1" => s(&["-c:a", "libopus", "-b:a", "128k"]),
-        _ => s(&["-c:a", "aac", "-b:a", "160k"]),
+    let limit = j.target_mb.map(|mb| (mb * 1024.0 * 1024.0) as u64);
+    let small_enough = limit.is_none_or(|l| p.bytes > 0 && p.bytes <= l);
+    let container = if limit.is_some() { "mp4" } else { container };
+    let (video_fits, audio_fits) = fits(container, codec, &p.video, &p.audio);
+    let audio_args = match (audio_fits, container) {
+        (true, _) => v(&["-c:a", "copy"]),
+        (_, "webm") => v(&["-c:a", "libopus", "-b:a", "128k"]),
+        _ => v(&["-c:a", "aac", "-b:a", "160k"]),
     };
-    // GPU primero si respondió en la detección; la CPU siempre de reserva.
+    let mut tail = v(&["-map", "0:v:0", "-map", "0:a?"]);
+    match container {
+        "mp4" | "mov" | "m4v" => tail.extend(v(&["-movflags", "+faststart"])), // empieza a verse antes de bajarse entero
+        "mkv" => tail.extend(v(&["-map", "0:s?", "-c:s", "copy"])),
+        _ => {}
+    }
+    let suffix = match (&j.subtitles, j.target_mb, j.level.as_str()) {
+        (_, Some(mb), _) => format!("_{}MB", mb.round()),
+        (Some(_), ..) => "_subtitulado".into(),
+        (_, _, "none") => String::new(),
+        _ => "_comprimido".into(),
+    };
+    let out = r.out(&suffix, container);
+
+    // 1. Copiar sin tocar la calidad, si nada obliga a recodificar.
+    if video_fits && small_enough && filters.is_empty() && j.level == "none" {
+        let args = [r.input(), v(&["-c:v", "copy"]), audio_args.clone(), tail.clone(), v(&["-avoid_negative_ts", "make_zero"])].concat();
+        match r.ffmpeg(&args, &out) {
+            Ok(()) => return Ok(out),
+            Err(e) if e == CANCELLED => return Err(e),
+            Err(e) => tracing::warn!("No se pudo copiar, se recodifica: {e}"),
+        }
+    }
+    if let Some(limit) = limit {
+        return to_size(r, limit, filters, &tail, &out).map(|_| out);
+    }
+
+    // 2. Recodificar: gráfica si respondió en la detección; si no, procesador.
+    let (crf, short) = level_params(&j.level);
+    filters.extend(short.map(scale));
     let mut encoders: Vec<&str> = gpu::best_encoder(codec).into_iter().collect();
     encoders.push(gpu::cpu_encoder(codec));
     let mut last = String::new();
     for enc in encoders {
-        let mut args = vec!["-y".into(), "-i".into(), job.input.display().to_string(), "-c:v".into(), enc.into()];
-        args.extend(gpu::encoder_args(enc, crf));
-        if let Some(f) = scale {
-            args.extend(s(&["-vf", f]));
+        let mut args = [r.input(), v(&["-c:v", enc]), gpu::encoder_args(enc, crf)].concat();
+        if codec == "h264" {
+            args.extend(v(&["-pix_fmt", "yuv420p"])); // un original de 10 bits no se vería en muchos reproductores
         }
-        if container == "mp4" || container == "mov" {
-            args.extend(s(&["-movflags", "+faststart"])); // que empiece a reproducirse antes de bajarse entero
+        if !filters.is_empty() {
+            args.extend(["-vf".into(), filters.join(",")]);
         }
-        args.extend(audio.clone());
-        args.push(out.display().to_string());
-        match run(&args, cancel, on) {
+        args.extend([audio_args.clone(), tail.clone()].concat());
+        match r.ffmpeg(&args, &out) {
+            // Comprimir y que pese más no es comprimir.
+            Ok(()) if j.level != "none" && out.metadata().is_ok_and(|m| m.len() >= p.bytes) && j.start.is_none() && j.end.is_none() => {
+                let _ = std::fs::remove_file(&out);
+                last = "Este video ya está muy comprimido: con este nivel pesaría más que ahora. Prueba uno más fuerte.".into();
+            }
             Ok(()) => return Ok(out),
-            Err(e) if e == "cancelado" => return Err(e),
+            Err(e) if e == CANCELLED => return Err(e),
             Err(e) => {
                 tracing::warn!("{enc} falló, se prueba el siguiente: {e}");
-                let _ = std::fs::remove_file(&out);
                 last = e;
             }
         }
@@ -230,110 +334,133 @@ fn video(job: &Job, cancel: &Cancel, on: &dyn Fn(f64)) -> Result<PathBuf, String
     Err(last)
 }
 
-/// Clava el tamaño: bitrate calculado desde la duración y 2 pasadas (libx264).
-fn video_to_size(job: &Job, target_mb: f64, cancel: &Cancel, on: &dyn Fn(f64)) -> Result<PathBuf, String> {
-    let duration = duration_of(&job.input).ok_or("No se pudo leer la duración del video.")?;
-    let audio_kbps = 96.0;
-    // 4 % de margen para el contenedor y la variación del encoder.
-    let video_kbps = (target_mb * 8.0 * 1024.0 * 0.96 / duration - audio_kbps).floor();
-    if video_kbps < 80.0 {
-        return Err(format!("El video es demasiado largo ({:.0} min) para caber en {target_mb} MB. Recórtalo o elige un tamaño mayor.", duration / 60.0));
+/// Que quepa en `limit` bytes: una pasada con tope de caudal y, si aun así se
+/// pasa, otra ajustada a lo que falló.
+fn to_size(r: &mut Run, limit: u64, filters: Vec<String>, tail: &[String], out: &Path) -> Result<(), String> {
+    if r.seconds <= 0.0 {
+        return Err("No se pudo leer la duración del video.".into());
     }
-    let out = output_path(job, &format!("_{}MB", target_mb.round()), "mp4");
-    let passlog = std::env::temp_dir().join(format!("mxp_2pass_{}", std::process::id()));
-    let common: Vec<String> = vec![
-        "-c:v".into(), "libx264".into(), "-preset".into(), "medium".into(), "-b:v".into(), format!("{video_kbps}k"),
-        "-vf".into(), "scale='min(1280,iw)':-2".into(), "-passlogfile".into(), passlog.display().to_string(),
-    ];
-    let input = job.input.display().to_string();
-    let mut p1 = vec!["-y".into(), "-i".into(), input.clone()];
-    p1.extend(common.clone());
-    p1.extend(s(&["-pass", "1", "-an", "-f", "null", "NUL"]));
-    let mut p2 = vec!["-y".into(), "-i".into(), input];
-    p2.extend(common);
-    p2.extend(s(&["-pass", "2", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart"]));
-    p2.push(out.display().to_string());
-    let r = run(&p1, cancel, &|x| on(x / 2.0)).and_then(|_| run(&p2, cancel, &|x| on(0.5 + x / 2.0)));
-    for ext in ["-0.log", "-0.log.mbtree"] {
-        let _ = std::fs::remove_file(format!("{}{ext}", passlog.display()));
+    const AUDIO_KBPS: f64 = 96.0;
+    // 3 % de margen para el contenedor.
+    let mut kbps = limit as f64 * 8.0 / 1000.0 * 0.97 / r.seconds - AUDIO_KBPS;
+    for _ in 0..3 {
+        if kbps < 80.0 {
+            return Err(format!(
+                "El video es demasiado largo ({:.0} min) para caber en {:.0} MB. Córtalo o elige un tamaño mayor.",
+                r.seconds / 60.0, limit as f64 / 1048576.0
+            ));
+        }
+        let mut f = filters.clone();
+        f.push(scale(if kbps < 500.0 { 480 } else { 720 }));
+        let args = [
+            r.input(),
+            v(&["-c:v", "libx264", "-preset", "faster", "-pix_fmt", "yuv420p", "-vf", &f.join(",")]),
+            v(&["-b:v", &format!("{kbps:.0}k"), "-maxrate", &format!("{kbps:.0}k"), "-bufsize", &format!("{:.0}k", kbps * 2.0)]),
+            v(&["-c:a", "aac", "-b:a", "96k"]),
+            tail.to_vec(),
+        ]
+        .concat();
+        r.ffmpeg(&args, out)?;
+        let size = out.metadata().map_err(|e| e.to_string())?.len();
+        if size <= limit {
+            return Ok(());
+        }
+        kbps *= limit as f64 / size as f64 * 0.97;
     }
-    r.map(|_| out)
+    let _ = std::fs::remove_file(out);
+    Err("No se ha conseguido que quepa en ese tamaño. Elige uno mayor.".into())
 }
 
-fn audio(job: &Job, cancel: &Cancel, on: &dyn Fn(f64)) -> Result<PathBuf, String> {
-    let src_ext = job.input.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-    let fmt = if job.format.is_empty() { src_ext } else { job.format.to_lowercase() };
-    let bitrate = match job.level.as_str() {
-        "medium" => "160k",
-        "high" => "128k",
-        "extreme" => "96k",
-        _ => "320k",
-    };
-    let codec: Vec<String> = match fmt.as_str() {
-        "mp3" => s(&["-c:a", "libmp3lame", "-b:a", bitrate]),
-        "wav" => s(&["-c:a", "pcm_s16le"]),
-        "flac" => s(&["-c:a", "flac"]),
-        "m4a" | "aac" => s(&["-c:a", "aac", "-b:a", if bitrate == "320k" { "256k" } else { bitrate }]),
-        "ogg" | "opus" => s(&["-c:a", "libopus", "-b:a", if bitrate == "320k" { "192k" } else { bitrate }]),
-        other => return Err(format!("Formato de audio no soportado: {other}")),
-    };
-    let out = output_path(job, if job.level == "none" { "" } else { "_comprimido" }, &fmt);
-    let mut args = vec!["-y".into(), "-i".into(), job.input.display().to_string(), "-vn".into()];
-    args.extend(codec);
-    args.push(out.display().to_string());
-    run(&args, cancel, on).map(|_| out)
+/// GIF: 12 fps y 480 px con paleta propia; si no, pesa una barbaridad. La
+/// paleta va en una pasada aparte: de una vez, guardaba el video entero en memoria.
+fn gif(r: &mut Run) -> Result<PathBuf, String> {
+    let tmp = TempDir::new("gif")?;
+    let palette = tmp.0.join("paleta.png");
+    let base = format!("fps=12,{}:flags=lanczos", scale(480));
+    r.ffmpeg(&[r.input(), v(&["-vf", &format!("{base},palettegen")])].concat(), &palette)?;
+    let out = r.out("", "gif");
+    let args = [r.input(), v(&["-i", &palette.display().to_string(), "-lavfi", &format!("{base}[x];[x][1:v]paletteuse")])].concat();
+    r.ffmpeg(&args, &out).map(|_| out)
 }
 
-fn image(job: &Job, cancel: &Cancel, on: &dyn Fn(f64)) -> Result<PathBuf, String> {
-    let src_ext = job.input.extension().unwrap_or_default().to_string_lossy().to_lowercase();
-    let mut fmt = if job.format.is_empty() { src_ext } else { job.format.to_lowercase() };
-    if fmt == "jpeg" {
-        fmt = "jpg".into();
+fn audio(r: &mut Run, p: &Probe) -> Result<PathBuf, String> {
+    let j = r.job;
+    if p.audio.is_empty() {
+        return Err("Este archivo no tiene sonido.".into());
     }
-    if fmt == "heic" || fmt == "heif" {
+    let src_ext = j.input.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    let fmt = if j.format.is_empty() { src_ext } else { j.format.to_lowercase() };
+    let kbps = match j.level.as_str() {
+        "medium" => 160,
+        "high" => 128,
+        "extreme" => 96,
+        _ => 320,
+    };
+    let same = matches!((fmt.as_str(), p.audio.as_str()), ("mp3", "mp3") | ("m4a" | "aac", "aac") | ("opus" | "ogg", "opus") | ("flac", "flac"));
+    let codec = if same && j.level == "none" {
+        v(&["-c:a", "copy"])
+    } else {
+        let lossy = |c: &str, top: u32| v(&["-c:a", c, "-b:a", &format!("{}k", kbps.min(top))]);
+        match fmt.as_str() {
+            "mp3" => lossy("libmp3lame", 320),
+            "wav" => v(&["-c:a", "pcm_s16le"]),
+            "flac" => v(&["-c:a", "flac"]),
+            "m4a" | "aac" => lossy("aac", 256),
+            "ogg" | "opus" => lossy("libopus", 192),
+            other => return Err(format!("Formato de audio no soportado: {other}")),
+        }
+    };
+    let out = r.out(if j.level == "none" { "" } else { "_comprimido" }, &fmt);
+    let args = [r.input(), v(&["-vn"]), codec].concat();
+    r.ffmpeg(&args, &out).map(|_| out)
+}
+
+fn image(r: &mut Run) -> Result<PathBuf, String> {
+    let j = r.job;
+    let src_ext = j.input.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    let fmt = match if j.format.is_empty() { src_ext } else { j.format.to_lowercase() }.as_str() {
         // FFmpeg lee HEIC (fotos de iPhone) pero no lo escribe: se guarda en JPG.
-        fmt = "jpg".into();
-    }
-    let quality = match job.level.as_str() {
+        "jpeg" | "heic" | "heif" => "jpg".to_string(),
+        other => other.to_string(),
+    };
+    let quality = match j.level.as_str() {
         "medium" => 70,
         "high" => 50,
         "extreme" => 30,
         _ => 90,
     };
-    let mut args = vec!["-y".into(), "-i".into(), job.input.display().to_string(), "-frames:v".into(), "1".into()];
+    let mut args = [r.input(), v(&["-frames:v", "1"])].concat();
     match fmt.as_str() {
         // -q:v de JPG va de 2 (mejor) a 31 (peor).
-        "jpg" => args.extend(["-q:v".into(), (2 + (100 - quality) * 29 / 100).to_string()]),
-        "webp" => args.extend(["-c:v".into(), "libwebp".into(), "-quality".into(), quality.to_string()]),
-        "avif" => args.extend(["-c:v".into(), "libaom-av1".into(), "-still-picture".into(), "1".into(), "-crf".into(), (63 - quality * 63 / 100).to_string()]),
-        "png" => args.extend(s(&["-compression_level", "9"])),
+        "jpg" => args.extend(v(&["-q:v", &(2 + (100 - quality) * 29 / 100).to_string()])),
+        "webp" => args.extend(v(&["-c:v", "libwebp", "-quality", &quality.to_string()])),
+        "avif" => args.extend(v(&["-c:v", "libaom-av1", "-still-picture", "1", "-crf", &(63 - quality * 63 / 100).to_string()])),
+        "png" => args.extend(v(&["-compression_level", "9"])),
         "bmp" | "tif" | "tiff" | "gif" => {}
         other => return Err(format!("Formato de imagen no soportado: {other}")),
     }
-    if quality < 60 && job.level != "none" {
-        args.extend(s(&["-vf", "scale='min(1920,iw)':-2"]));
+    if quality < 60 {
+        args.extend(["-vf".into(), scale(1080)]);
     }
-    let out = output_path(job, if job.level == "none" { "" } else { "_comprimido" }, &fmt);
-    args.push(out.display().to_string());
-    run(&args, cancel, on).map(|_| out)
+    let out = r.out(if j.level == "none" { "" } else { "_comprimido" }, &fmt);
+    r.ffmpeg(&args, &out).map(|_| out)
 }
 
-pub fn process(job: &Job, cancel: &Cancel, on: &dyn Fn(f64)) -> Result<PathBuf, String> {
+pub fn process(job: &Job, cancel: &Cancel, on: &mut dyn FnMut(f64)) -> Result<PathBuf, String> {
     if !job.input.is_file() {
         return Err("El archivo ya no está en su sitio.".into());
     }
-    let r = match media_type(&job.input) {
-        Some(MediaType::Video) => video(job, cancel, on),
-        Some(MediaType::Audio) => audio(job, cancel, on),
-        Some(MediaType::Image) => image(job, cancel, on),
-        None => Err("Tipo de archivo no reconocido.".into()),
-    };
-    if let Err(e) = &r {
-        if e != "cancelado" {
-            tracing::error!("Conversión fallida {}: {e}", job.input.display());
-        }
+    let kind = media_type(&job.input).ok_or("Tipo de archivo no reconocido.")?;
+    let mut r = Run { job, seconds: 0.0, cancel, on, cwd: None };
+    if kind == MediaType::Image {
+        return image(&mut r);
     }
-    r
+    let p = probe(&job.input)?;
+    r.seconds = (job.end.unwrap_or(p.duration).min(p.duration) - job.start.unwrap_or(0.0)).max(0.0);
+    if r.seconds <= 0.0 && job.start.is_some() {
+        return Err("El corte empieza después del final del video.".into());
+    }
+    if kind == MediaType::Video && !p.video.is_empty() { video(&mut r, &p) } else { audio(&mut r, &p) }
 }
 
 #[cfg(test)]
@@ -341,21 +468,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn types_and_names() {
+    fn types_and_containers() {
         assert_eq!(media_type(Path::new("a.MP4")), Some(MediaType::Video));
         assert_eq!(media_type(Path::new("a.heic")), Some(MediaType::Image));
         assert_eq!(media_type(Path::new("a.txt")), None);
-        assert_eq!(hms("00:01:02.50"), Some(62.5));
-    }
-
-    #[test]
-    fn output_never_overwrites() {
-        let dir = std::env::temp_dir().join("mxp out ñ");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("v_comprimido.mp4"), b"x").unwrap();
-        let job = Job { input: dir.join("v.mov"), format: "mp4".into(), level: "high".into(), target_mb: None, output_dir: None };
-        assert_eq!(output_path(&job, "_comprimido", "mp4"), dir.join("v_comprimido (2).mp4"));
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(fits("mp4", "h264", "h264", "aac"), (true, true));
+        assert_eq!(fits("mp4", "h264", "hevc", "opus"), (false, false));
+        assert_eq!(fits("mkv", "h264", "vp9", "opus"), (true, true));
     }
 }
 
@@ -363,40 +482,74 @@ mod tests {
 mod ffmpeg_tests {
     //! Necesitan vendor/bin: `MXP_TOOLS_DIR=… cargo test -- --ignored`.
     use super::*;
+    use std::time::Instant;
 
-    fn make_clip(dir: &Path) -> PathBuf {
-        let clip = dir.join("clip prueba.mov");
-        let args = s(&["-y", "-f", "lavfi", "-i", "testsrc=s=1280x720:d=4", "-f", "lavfi", "-i", "sine=d=4", "-shortest", "-c:v", "libx264", "-c:a", "aac"]);
-        let mut a = args;
-        a.push(clip.display().to_string());
-        run(&a, &Cancel::default(), &|_| {}).unwrap();
-        clip
+    fn job(input: &Path, extra: serde_json::Value) -> Job {
+        let mut j = extra;
+        j["input"] = input.display().to_string().into();
+        serde_json::from_value(j).unwrap()
+    }
+
+    fn go(input: &Path, extra: serde_json::Value) -> PathBuf {
+        let j = job(input, extra);
+        process(&j, &Cancel::default(), &mut |_| {}).unwrap_or_else(|e| panic!("{j:?}: {e}"))
+    }
+
+    fn make(dir: &Path, name: &str, args: &str) -> PathBuf {
+        let out = dir.join(name);
+        let ok = Command::new(tools::path(Tool::Ffmpeg).unwrap()).args(["-y", "-loglevel", "error"]).args(args.split(' ')).arg(&out).status().unwrap();
+        assert!(ok.success());
+        out
     }
 
     #[test]
     #[ignore]
-    fn convert_compress_image_audio() {
-        let dir = std::env::temp_dir().join("mxp media ñandú");
+    fn every_kind_of_job() {
+        let dir = std::env::temp_dir().join("mxp media 100% ñandú");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let clip = make_clip(&dir);
-        let job = |format: &str, level: &str, mb: Option<f64>| Job { input: clip.clone(), format: format.into(), level: level.into(), target_mb: mb, output_dir: None };
-        for j in [job("mp4", "none", None), job("webm", "high", None), job("", "none", Some(1.0)), job("gif", "none", None)] {
-            let out = process(&j, &Cancel::default(), &|_| {}).unwrap_or_else(|e| panic!("{j:?}: {e}"));
-            assert!(out.metadata().unwrap().len() > 1000, "{out:?}");
+        let clip = make(&dir, "clip.mov", "-f lavfi -i testsrc=s=1280x720:d=12 -f lavfi -i sine=d=12 -shortest -c:v libx264 -g 24 -c:a aac");
+
+        // Cambiar de contenedor copia: mismo códec y casi instantáneo.
+        let t = Instant::now();
+        let mp4 = go(&clip, serde_json::json!({"format": "mp4"}));
+        assert!(t.elapsed().as_secs_f64() < 3.0);
+        assert!((mp4.metadata().unwrap().len() as f64 / clip.metadata().unwrap().len() as f64 - 1.0).abs() < 0.05);
+        // Mismo nombre de salida: no se pisa.
+        assert_eq!(go(&clip, serde_json::json!({"format": "mp4"})).file_name().unwrap(), "clip (2).mp4");
+
+        let cut = go(&clip, serde_json::json!({"format": "mp4", "start": 2.0, "end": 5.0}));
+        assert!((probe(&cut).unwrap().duration - 3.0).abs() < 1.1, "{:?}", probe(&cut));
+
+        for f in ["webm", "gif", "mp3", "mkv", "mp4 (hevc)"] {
+            assert!(go(&clip, serde_json::json!({"format": f})).metadata().unwrap().len() > 1000, "{f}");
         }
-        let sized = dir.join("clip prueba_1MB.mp4");
+
+        // 10 bits y vertical → MP4 que se ve en cualquier parte.
+        let ten = make(&dir, "diez.mkv", "-f lavfi -i testsrc2=s=1080x1920:d=6 -c:v libx265 -pix_fmt yuv420p10le -crf 12");
+        let sized = go(&ten, serde_json::json!({"target_mb": 1.0}));
         assert!(sized.metadata().unwrap().len() <= 1024 * 1024, "no cupo en 1 MB");
-        // Audio e imagen a partir del mismo clip.
-        let mp3 = process(&Job { input: clip.clone(), format: "mp3".into(), ..job("", "none", None) }, &Cancel::default(), &|_| {}).unwrap();
-        assert_eq!(mp3.extension().unwrap(), "mp3");
-        let png = dir.join("frame.png");
-        run(&vec!["-y".into(), "-i".into(), clip.display().to_string(), "-frames:v".into(), "1".into(), png.display().to_string()], &Cancel::default(), &|_| {}).unwrap();
-        for fmt in ["jpg", "webp", "avif"] {
-            let out = process(&Job { input: png.clone(), format: fmt.into(), level: "medium".into(), target_mb: None, output_dir: None }, &Cancel::default(), &|_| {})
-                .unwrap_or_else(|e| panic!("{fmt}: {e}"));
-            assert!(out.is_file());
+        assert_eq!(probe(&sized).unwrap().video, "h264");
+
+        // Subtítulos incrustados desde la biblioteca.
+        let mut t = crate::transcribe::model::tests::sample();
+        t.source = "prueba subs".into();
+        let id = library::save_new(&t, "x").unwrap();
+        let subs = go(&clip, serde_json::json!({"format": "mp4", "subtitles": id, "style": {"yellow": true, "boxed": true}}));
+        library::delete(&[id]).unwrap();
+        assert!(subs.to_string_lossy().contains("_subtitulado"));
+
+        let png = make(&dir, "foto.png", "-f lavfi -i testsrc=s=640x480 -frames:v 1");
+        for f in ["jpg", "webp", "avif"] {
+            assert!(go(&png, serde_json::json!({"format": f, "level": "medium"})).is_file());
         }
+
+        // Cancelar no deja restos.
+        let (c, before) = (Cancel::default(), std::fs::read_dir(&dir).unwrap().count());
+        let c2 = c.clone();
+        std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(900)); c2.cancel(); });
+        assert_eq!(process(&job(&ten, serde_json::json!({"format": "webm (av1)", "level": "high"})), &c, &mut |_| {}).unwrap_err(), CANCELLED);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

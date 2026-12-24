@@ -1,11 +1,13 @@
-//! Herramientas externas (ffmpeg, ffprobe, yt-dlp, deno).
+//! Herramientas externas (ffmpeg, yt-dlp, deno y el motor de transcripción).
 //!
 //! Regla de la casa desde la 3.x: una herramienta no cuenta como instalada
 //! porque el archivo exista, sino porque **se ejecuta y responde**. Y si no
 //! responde, se dice por qué en palabras que entienda cualquiera.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -13,27 +15,37 @@ use wait_timeout::ChildExt;
 
 use crate::{paths, platform};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Tool {
     Ffmpeg,
     Ffprobe,
     YtDlp,
     Deno,
-    Whisper,
+    /// Motor de transcripción con el procesador.
+    Asr,
+    /// El mismo, con tarjeta gráfica (Vulkan).
+    AsrGpu,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 5] = [Tool::Ffmpeg, Tool::Ffprobe, Tool::YtDlp, Tool::Deno, Tool::Whisper];
+    pub const ALL: [Tool; 6] = [Tool::Ffmpeg, Tool::Ffprobe, Tool::YtDlp, Tool::Deno, Tool::Asr, Tool::AsrGpu];
+
+    /// Sin gráfica compatible se transcribe con el procesador: no es un fallo.
+    pub fn essential(self) -> bool {
+        self != Tool::AsrGpu
+    }
 
     pub fn exe(self) -> &'static str {
         match self {
             Tool::Ffmpeg => "ffmpeg/ffmpeg.exe",
             Tool::Ffprobe => "ffmpeg/ffprobe.exe",
-            Tool::YtDlp => "yt-dlp.exe",
+            // En carpeta: arranca en 1,2 s; el .exe único se descomprime cada vez (2,5-4 s).
+            Tool::YtDlp => "yt-dlp/yt-dlp.exe",
             Tool::Deno => "deno.exe",
-            // Va en su propia carpeta con sus DLL (ggml, runtime de VC++).
-            Tool::Whisper => "whisper/whisper-cli.exe",
+            Tool::Asr if std::arch::is_x86_feature_detected!("avx2") => "asr/cpu/crispasr.exe",
+            Tool::Asr => "asr/legacy/crispasr.exe", // procesadores antiguos
+            Tool::AsrGpu => "asr/vulkan/crispasr.exe",
         }
     }
 
@@ -43,15 +55,15 @@ impl Tool {
             Tool::Ffprobe => "FFprobe (lectura de archivos de video)",
             Tool::YtDlp => "Motor de descarga (yt-dlp)",
             Tool::Deno => "Deno (necesario para YouTube)",
-            Tool::Whisper => "Motor de transcripción (whisper.cpp)",
+            Tool::Asr => "Motor de transcripción",
+            Tool::AsrGpu => "Transcripción con tarjeta gráfica",
         }
     }
 
     fn version_args(self) -> &'static [&'static str] {
         match self {
             Tool::Ffmpeg | Tool::Ffprobe => &["-version"],
-            Tool::YtDlp => &["--version"],
-            Tool::Deno | Tool::Whisper => &["--version"],
+            _ => &["--version"],
         }
     }
 }
@@ -87,7 +99,7 @@ pub fn probe(exe: &Path, args: &[&str], timeout: Duration) -> Result<String, Str
     let mut cmd = Command::new(exe);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     platform::hide_console(&mut cmd);
-    let mut child = cmd.spawn().map_err(|e| explain_spawn_error(&e))?;
+    let mut child = cmd.spawn().map_err(|e| platform::explain_spawn_error(&e))?;
     let status = match child.wait_timeout(timeout).map_err(|e| e.to_string())? {
         Some(s) => s,
         None => {
@@ -109,14 +121,25 @@ pub fn probe(exe: &Path, args: &[&str], timeout: Duration) -> Result<String, Str
     Ok(line.unwrap_or("").trim().to_string())
 }
 
-fn explain_spawn_error(e: &std::io::Error) -> String {
-    match e.raw_os_error() {
-        Some(2) | Some(3) => "no está el archivo (¿lo borró el antivirus?)".into(),
-        Some(5) => "Windows no deja ejecutarlo (permisos o antivirus)".into(),
-        Some(193) => "el archivo está dañado o incompleto".into(),
-        Some(225) => "el antivirus lo ha bloqueado como amenaza".into(),
-        Some(1260) => "una directiva de Windows impide ejecutarlo".into(),
-        _ => format!("no se pudo ejecutar ({e})"),
+/// Herramientas ya comprobadas en esta sesión. Arrancar yt-dlp solo para
+/// preguntarle la versión cuesta 2 s: se hace una vez, no en cada enlace.
+static FOUND: Mutex<Option<HashMap<Tool, PathBuf>>> = Mutex::new(None);
+
+/// Ruta lista para usar, o por qué no se puede.
+pub fn path(tool: Tool) -> Result<PathBuf, String> {
+    let known = FOUND.lock().unwrap().as_ref().and_then(|m| m.get(&tool).cloned());
+    // Un antivirus puede llevársela a mitad de sesión: si falta, se vuelve a buscar.
+    if let Some(p) = known.filter(|p| p.is_file()) {
+        return Ok(p);
+    }
+    let s = check(tool);
+    s.path.ok_or_else(|| format!("{} no funciona en este PC ({}). Reinstala MXP Suite.", tool.label(), s.problem.unwrap_or_default()))
+}
+
+/// Tras actualizarla: que se vuelva a buscar.
+pub fn forget(tool: Tool) {
+    if let Some(m) = FOUND.lock().unwrap().as_mut() {
+        m.remove(&tool);
     }
 }
 
@@ -126,6 +149,7 @@ pub fn check(tool: Tool) -> ToolStatus {
     for path in candidates(tool) {
         match probe(&path, tool.version_args(), Duration::from_secs(20)) {
             Ok(version) => {
+                FOUND.lock().unwrap().get_or_insert_default().insert(tool, path.clone());
                 return ToolStatus {
                     tool,
                     label: tool.label(),
