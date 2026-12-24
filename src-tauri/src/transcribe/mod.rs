@@ -225,7 +225,9 @@ fn run_engine(exe: &Path, m: &ModelInfo, o: &Options, pieces: &[(PathBuf, f64)],
             cmd.args(["--prompt", o.prompt.trim()]);
         }
     }
-    cmd.args(pieces.iter().map(|(p, _)| p));
+    // Con rutas cortas: un audio de muchas horas son cientos de trozos y
+    // Windows no admite órdenes de más de 32.000 caracteres.
+    cmd.current_dir(pieces[0].0.parent().unwrap_or(Path::new("."))).args(pieces.iter().filter_map(|(p, _)| p.file_name()));
     let (total, mut done) = (pieces.len() as f64, 0.0);
     let exit = proc::run(&mut cmd, cancel, &mut |line| {
         // Whisper avisa por porcentaje; Cohere, al acabar cada trozo.

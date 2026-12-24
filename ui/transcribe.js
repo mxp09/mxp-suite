@@ -76,6 +76,9 @@
   function renderOptions() {
     const whisper = chosen()?.family === 'whisper';
     root.querySelectorAll('[data-whisper]').forEach((el) => (el.style.display = whisper ? '' : 'none'));
+    const langs = chosen()?.languages;
+    [...$('#tr-lang').options].forEach((o) => (o.disabled = !!langs && o.value !== 'auto' && !langs.includes(o.value)));
+    if ($('#tr-lang').selectedOptions[0]?.disabled) $('#tr-lang').value = 'auto';
     $('#tr-hint').textContent = chosen() ? '' : 'La primera vez hay que bajar un modelo.';
   }
   function getModel(key) { busy[key] = [0, 0]; renderModels(); invoke('model_download', { key }); }
@@ -195,6 +198,8 @@
     clearTimeout(editTimer);
     editTimer = setTimeout(savePending, 600);
   };
+  // Al salir de la frase se guarda ya, sin esperar.
+  $('#tr-editor').addEventListener('focusout', () => { if (current) savePending(); });
   $('#tr-editor').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur(); } };
 
   $('#tr-copy').onclick = async () => { await savePending(); await navigator.clipboard.writeText(current.sentences.map((s) => s.text).join(' ')); toast('Texto copiado.'); };

@@ -182,6 +182,10 @@ fn save_pdf(t: &Transcript, spans: &[Span], stamps: bool, path: &Path) -> Result
         italic: load("segoeuii.ttf")?,
         bold_italic: load("segoeuiz.ttf")?,
     };
+    // Chino, japonés, coreano y árabe saldrían en blanco o del revés: mejor decirlo.
+    if t.words.iter().flat_map(|w| w.text.chars()).any(|c| matches!(c, '\u{0590}'..='\u{08ff}' | '\u{1100}'..='\u{11ff}' | '\u{3040}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}')) {
+        return Err("El PDF no admite este alfabeto. Expórtalo en Word: ahí sale bien.".into());
+    }
     let mut doc = genpdf::Document::new(family);
     doc.set_title(if t.source.is_empty() { "Transcripción" } else { &t.source });
     let mut deco = genpdf::SimplePageDecorator::new();

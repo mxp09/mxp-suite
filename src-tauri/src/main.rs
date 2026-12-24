@@ -63,6 +63,9 @@ fn main() {
                 if let Err(e) = update::update_ytdlp_if_stale(false) {
                     tracing::warn!("No se pudo comprobar yt-dlp: {e}");
                 }
+                if let Err(e) = update::update_gallerydl_if_stale() {
+                    tracing::warn!("No se pudo comprobar gallery-dl: {e}");
+                }
             });
             Ok(())
         })

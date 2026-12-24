@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::errors::{classify, DownloadError};
-use super::{base_args, run, with_fallbacks, Session};
+use super::{base_args, photos, run, with_fallbacks, Session};
 use crate::net;
 use crate::proc::Cancel;
 
@@ -34,6 +34,9 @@ pub struct Info {
     /// Calidades que existen de verdad (lado corto), de mayor a menor.
     #[serde(default)]
     pub qualities: Vec<u32>,
+    /// No es un video: cuántas fotos tiene (hasta 100).
+    #[serde(default)]
+    pub photos: u32,
 }
 
 #[derive(Default)]
@@ -53,9 +56,21 @@ fn known(url: &str, s: &Session) -> Option<(PathBuf, Info)> {
     (at.elapsed() < CACHE_AGE && path.is_file()).then(|| (path.clone(), info.clone()))
 }
 
+/// Cuántas fotos tenía el enlace al analizarlo (0 = no se sabe).
+pub fn photos(url: &str, s: &Session) -> u32 {
+    known(url, s).map(|(_, i)| i.photos).unwrap_or(0)
+}
+
+fn remember(url: &str, s: &Session, json: &str, info: &Info) {
+    let path = cache_dir().join(format!("{}.json", key(url, s)));
+    if std::fs::create_dir_all(cache_dir()).and_then(|_| std::fs::write(&path, json)).is_ok() {
+        KNOWN.lock().unwrap().get_or_insert_default().full.insert(key(url, s), (Instant::now(), path, info.clone()));
+    }
+}
+
 /// Análisis ya hecho y reciente de este enlace, listo para --load-info-json.
 pub fn cached(url: &str, s: &Session) -> Option<PathBuf> {
-    known(url, s).filter(|(_, i)| !i.is_playlist).map(|(p, _)| p)
+    known(url, s).filter(|(_, i)| !i.is_playlist && i.photos == 0).map(|(p, _)| p)
 }
 
 fn cache_dir() -> PathBuf {
@@ -101,13 +116,25 @@ pub fn analyze(url: &str, session: &Session, cancel: &Cancel) -> Result<Info, Do
             ours
         })?;
         Ok(out)
-    })?;
+    });
+    let json = match json {
+        Ok(j) => j,
+        // Sin video: ¿serán fotos?
+        Err(e) if ["no_video", "unsupported", "no_formats", "unknown"].contains(&e.category.as_str()) => {
+            return match photos::analyze(url, session, cancel) {
+                Ok(i) => {
+                    remember(url, session, "", &i);
+                    Ok(i)
+                }
+                Err(p) if p.category == "session" => Err(p),
+                Err(_) => Err(e),
+            };
+        }
+        Err(e) => return Err(e),
+    };
     let v: serde_json::Value = serde_json::from_str(&json).map_err(|e| classify(&e.to_string()))?;
     let info = summarize(&v);
-    let path = cache_dir().join(format!("{}.json", key(url, session)));
-    if std::fs::create_dir_all(cache_dir()).and_then(|_| std::fs::write(&path, &json)).is_ok() {
-        KNOWN.lock().unwrap().get_or_insert_default().full.insert(key(url, session), (Instant::now(), path, info.clone()));
-    }
+    remember(url, session, &json, &info);
     Ok(info)
 }
 
@@ -227,6 +254,23 @@ mod tests {
 
 #[cfg(test)]
 mod net_tests {
+    #[test]
+    #[ignore]
+    fn photo_posts_are_downloaded_whole() {
+        let dir = std::env::temp_dir().join("mxp fotos ñ");
+        let _ = std::fs::remove_dir_all(&dir);
+        let url = std::env::var("MXP_PHOTO_URL").unwrap_or("https://www.pinterest.com/pin/99360735500167749/".into());
+        let i = super::analyze(&url, &Default::default(), &Default::default()).unwrap();
+        println!("{i:?}");
+        assert!(i.photos > 0);
+        let r = serde_json::from_value(serde_json::json!({"url": url, "kind": "photos", "format": "fotos", "output_dir": dir})).unwrap();
+        let d = crate::download::download("t", &r, &Default::default(), &mut |_| {}).unwrap();
+        let n = if d.file.is_dir() { std::fs::read_dir(&d.file).unwrap().count() } else { 1 };
+        println!("{:?} {n}", d.file);
+        assert_eq!(n, i.photos as usize);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "quedaron restos");
+    }
+
     use super::*;
 
     #[test]

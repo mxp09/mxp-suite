@@ -7,7 +7,8 @@
     clean    Windows limpio con internet: todo, incluidas descargas y transcripción.
     offline  Sin red: la instalación debe funcionar igual; solo falla lo que necesita red.
     accents  Instalación y descargas en carpetas con acentos, ñ y espacios.
-    upgrade  Primero la 3.2.1 (Python) con datos del usuario y encima la 4.0.
+    upgrade  Primero la 3.2.1 (Python) con datos del usuario y encima la nueva.
+    upgrade4 Primero la 4.0.0 y encima la nueva; después se desinstala.
 #>
 param([Parameter(Mandatory)] [string]$Scenario)
 
@@ -27,15 +28,15 @@ Note "vcruntime140 en System32" (Test-Path "$env:SystemRoot\System32\vcruntime14
 Note "vcomp140 en System32" (Test-Path "$env:SystemRoot\System32\vcomp140.dll")
 Note "python en PATH" ([bool](Get-Command python -ErrorAction SilentlyContinue))
 
-$setup = Get-ChildItem "$Inst\MXP_Downloader_Setup_v4*.exe" | Select-Object -First 1
+$setup = Get-ChildItem "$Inst\MXP_Downloader_Setup_v5*.exe" | Select-Object -First 1
 $args = @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOMODELS=1", "/LOG=`"$Out\install.log`"")
 
-if ($Scenario -eq "upgrade") {
-    # La 3.2.1 real, con un historial y ajustes de usuario que deben sobrevivir.
-    $old = Get-ChildItem "$Inst\legacy\MXP_Downloader_Setup_v3*.exe" | Select-Object -First 1
-    $p = Start-Process $old.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=`"$Out\install-3x.log`"" -Wait -PassThru
-    Note "instalación 3.x (código)" $p.ExitCode
-    $data = "$env:APPDATA\MXP_Downloader"
+$data = "$env:APPDATA\MXP_Downloader"
+if ($Scenario -like "upgrade*") {
+    # La versión anterior real, con un historial y ajustes de usuario que deben sobrevivir.
+    $old = Get-ChildItem "$Inst\legacy\MXP_Downloader_Setup_v$(if ($Scenario -eq "upgrade4") { 4 } else { 3 })*.exe" | Select-Object -First 1
+    $p = Start-Process $old.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOMODELS=1", "/LOG=`"$Out\install-vieja.log`"" -Wait -PassThru
+    Note "instalación anterior (código)" $p.ExitCode
     New-Item -ItemType Directory -Force $data | Out-Null
     '[{"title":"Video de antes","url":"https://youtu.be/x","format":"MP4","date":"2026-10-01 10:00:00"}]' | Set-Content "$data\history.json" -Encoding UTF8
     '{"output_dir":"C:/Users/WDAGUtilityAccount/Videos","mode":"audio_only","audio_format":"FLAC"}' | Set-Content "$data\settings.json" -Encoding UTF8
@@ -47,8 +48,8 @@ if ($Scenario -eq "accents") {
 
 $t0 = Get-Date
 $p = Start-Process $setup.FullName -ArgumentList $args -Wait -PassThru
-Note "instalación 4.0 (código, 0 = bien)" $p.ExitCode
-Note "instalación 4.0 (segundos)" ([int]((Get-Date) - $t0).TotalSeconds)
+Note "instalación nueva (código, 0 = bien)" $p.ExitCode
+Note "instalación nueva (segundos)" ([int]((Get-Date) - $t0).TotalSeconds)
 
 $key = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F2A6C41-3D7E-4B92-A5C8-1E9D4F7B2A63}_is1" -ErrorAction SilentlyContinue
 $app = $key.InstallLocation.TrimEnd('\')
@@ -57,7 +58,8 @@ Note "versión registrada" $key.DisplayVersion
 $exe = Join-Path $app "MXP Suite.exe"
 Note "exe presente" (Test-Path $exe)
 
-if ($Scenario -eq "upgrade") {
+if ($Scenario -like "upgrade*") {
+    Note "motor viejo borrado (whisper, yt-dlp.exe)" (-not (Test-Path "$app\bin\whisper") -and -not (Test-Path "$app\bin\yt-dlp.exe"))
     Note "restos 3.x borrados (_internal)" (-not (Test-Path "$app\_internal"))
     Note "exe viejo borrado" (-not (Test-Path "$app\MXP Downloader.exe"))
     Note "historial conservado" ((Get-Content "$env:APPDATA\MXP_Downloader\history.json" -Raw) -match "Video de antes")
@@ -85,6 +87,17 @@ if (Test-Path $exe) {
     [Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
     $bmp.Save("$Out\pantalla.png")
     Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+}
+
+if ($Scenario -eq "upgrade4") {
+    # Desinstalar: se va la app y se quedan los datos y lo que no es nuestro.
+    "mio" | Set-Content "$app\archivo del usuario.txt"
+    $un = Get-ChildItem "$app\unins*.exe" | Select-Object -Last 1
+    Start-Process $un.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait
+    Start-Sleep 5
+    Note "desinstalada" (-not (Test-Path $exe) -and -not (Test-Path "$app\bin"))
+    Note "archivo del usuario intacto" (Test-Path "$app\archivo del usuario.txt")
+    Note "datos conservados al desinstalar" (Test-Path "$data\history.json")
 }
 
 Copy-Item "$env:APPDATA\MXP_Downloader\logs" "$Out\logs" -Recurse -ErrorAction SilentlyContinue

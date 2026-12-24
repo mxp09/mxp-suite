@@ -1,0 +1,14 @@
+MXP Suite usa estos programas libres. Van sin modificar, como programas
+aparte, y su código fuente está en la dirección de cada uno.
+
+FFmpeg       GPL 3        https://ffmpeg.org  (compilación: https://github.com/BtbN/FFmpeg-Builds)
+gallery-dl   GPL 2        https://codeberg.org/mikf/gallery-dl
+yt-dlp       Unlicense    https://github.com/yt-dlp/yt-dlp  (sus componentes: bin\yt-dlp\_internal\THIRD_PARTY_LICENSES.txt)
+Deno         MIT          https://github.com/denoland/deno
+CrispASR     MIT          https://github.com/CrispStrobe/CrispASR  (sus componentes: bin\asr\cpu\THIRD_PARTY_NOTICES.txt)
+
+Modelos de transcripción (se descargan aparte, solo si los eliges):
+Cohere Transcribe 2   Apache 2.0   https://huggingface.co/cstr
+Whisper               MIT          https://huggingface.co/ggerganov/whisper.cpp
+
+Iconos: Tabler Icons (MIT), https://tabler.io/icons

@@ -234,7 +234,14 @@ impl Queue {
     /// Quita de la lista lo que no esté en marcha. No borra archivos.
     pub fn remove(&self, ids: &[u64]) {
         let ids: HashSet<u64> = ids.iter().copied().collect();
-        self.inner.lock().unwrap().jobs.retain(|j| j.state == State::Running || !ids.contains(&j.id));
+        self.inner.lock().unwrap().jobs.retain(|j| {
+            let keep = j.state == State::Running || !ids.contains(&j.id);
+            if let (false, Task::Download(r)) = (keep, &j.task) {
+                // Si la app se cerró a media descarga, quedó su carpeta oculta.
+                let _ = std::fs::remove_dir_all(download::work_dir(&j.id.to_string(), r));
+            }
+            keep
+        });
         self.dirty.store(true, Ordering::Relaxed);
     }
 

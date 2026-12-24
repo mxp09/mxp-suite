@@ -51,7 +51,8 @@
       <div class="modes" id="modes" role="radiogroup" aria-label="Qué quieres obtener">
         <button class="mode" role="radio" data-mode="video"><span class="orb"><i class="i" style="--i:url(icons/movie.png)"></i></span><b>Video</b><span id="mode-video"></span></button>
         <button class="mode" role="radio" data-mode="audio"><span class="orb"><i class="i" style="--i:url(icons/music.png)"></i></span><b>Audio</b><span id="mode-audio"></span></button>
-        <button class="mode" role="radio" data-mode="text"><span class="orb"><i class="i" style="--i:url(icons/file-text.png)"></i></span><b>Texto</b><span>Lo que se dice, escrito</span></button>
+        <button class="mode" role="radio" data-mode="text"><span class="orb"><i class="i" style="--i:url(icons/file-text.png)"></i></span><b>Texto</b><span>Lo que se dice</span></button>
+        <button class="mode" role="radio" data-mode="photos"><span class="orb"><i class="i" style="--i:url(icons/photo.png)"></i></span><b>Fotos</b><span>Y carruseles</span></button>
       </div>
 
       <div class="card">
@@ -60,7 +61,7 @@
         <div class="setting" data-for="audio"><span>Formato</span><div class="seg" id="audio-format"></div></div>
         <div class="setting" data-for="audio" id="bitrate-row"><span>Calidad</span><div class="seg" id="audio-bitrate"></div></div>
         <div class="setting" data-for="text"><span>Modelo e idioma</span><button class="btn" id="text-options">Elegir en Transcribir</button></div>
-        <div class="setting" data-for="video audio"><span>Guardar en</span><button class="btn path" id="out-dir"><i class="i sm" style="--i:url(icons/folder.png)"></i><span></span></button></div>
+        <div class="setting" data-for="video audio photos"><span>Guardar en</span><button class="btn path" id="out-dir"><i class="i sm" style="--i:url(icons/folder.png)"></i><span></span></button></div>
         <details id="more">
           <summary>Más opciones<i class="i sm" style="--i:url(icons/chevron-down.png)"></i></summary>
           <div class="setting" data-for="video audio"><span>Solo un trozo<small>Vacío es el video entero</small></span>

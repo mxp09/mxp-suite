@@ -3,7 +3,7 @@
     Descarga y verifica las herramientas oficiales que lleva el instalador.
 
 .DESCRIPTION
-    Deja en vendor\bin (o -OutDir): yt-dlp\, deno.exe, ffmpeg\ y asr\.
+    Deja en vendor\bin (o -OutDir): yt-dlp\, deno.exe, gallery-dl.exe, ffmpeg\ y asr\.
     Versión, URL y SHA-256 de cada una salen de scripts\pins.json (se actualiza
     con scripts\pins.py --bump). Si un hash no coincide, el script falla y no
     toca lo instalado. Lo que ya está con la versión fijada no se descarga:
@@ -114,6 +114,9 @@ Install-Tool "ffmpeg" "ffmpeg" {
 
 # ── Deno ──
 Install-Tool "deno" "deno.exe" { param($file, $stage) Expand-Some $file $stage { param($e) $e.Name -eq 'deno.exe' } }
+
+# ── gallery-dl (fotos y carruseles; GPL-2.0, programa aparte) ──
+Install-Tool "gallery-dl" "gallery-dl.exe" { param($file, $stage) Copy-Item $file "$stage\gallery-dl.exe" }
 
 # ── CrispASR (motor de transcripción: modelos de Cohere y de Whisper) ──
 # Tres variantes: procesador, procesador antiguo (sin AVX2) y gráfica (Vulkan).

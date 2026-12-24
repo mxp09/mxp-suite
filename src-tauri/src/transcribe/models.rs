@@ -96,10 +96,12 @@ pub struct ModelStatus {
     #[serde(flatten)]
     pub info: ModelInfo,
     pub installed: bool,
+    /// Idiomas que entiende; None = todos.
+    pub languages: Option<&'static [&'static str]>,
 }
 
 pub fn list() -> Vec<ModelStatus> {
-    MODELS.iter().map(|m| ModelStatus { info: *m, installed: is_installed(m) }).collect()
+    MODELS.iter().map(|m| ModelStatus { info: *m, installed: is_installed(m), languages: (m.family == Family::Cohere).then_some(COHERE_LANGUAGES) }).collect()
 }
 
 pub fn delete(key: &str) -> std::io::Result<()> {

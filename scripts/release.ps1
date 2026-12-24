@@ -1,11 +1,11 @@
 ﻿<#
 .SYNOPSIS
-    Compila MXP Suite 4 y genera el instalador. Publica solo con -Publish.
+    Compila MXP Suite y genera el instalador. Publica solo con -Publish.
 
 .DESCRIPTION
       1. Herramientas fijadas en pins.json y verificadas (fetch-tools.ps1)
       2. App en release (Tauri, CRT estática)
-      3. dist\app = exe + bin\ (ffmpeg, yt-dlp, deno, whisper)
+      3. dist\app = exe + bin\ (ffmpeg, yt-dlp, gallery-dl, deno, asr) + licencias\
       4. check-deps: ningún binario puede depender de DLL ajenas a Windows
       5. Autoprueba del exe ya montado
       6. Inno Setup -> dist\installer\MXP_Downloader_Setup_vX.Y.Z.exe + SHA256SUMS.txt(.sig)
@@ -39,6 +39,7 @@ Remove-Item -Recurse -Force $App -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force "$App\bin" | Out-Null
 Copy-Item "src-tauri\target\release\mxp-suite.exe" "$App\MXP Suite.exe"
 Copy-Item "vendor\bin\*" "$App\bin" -Recurse
+Copy-Item "installer\licencias" "$App\licencias" -Recurse
 
 Step "Comprobando dependencias de DLL"
 & "$PSScriptRoot\check-deps.ps1" -Paths $App

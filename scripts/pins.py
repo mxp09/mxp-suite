@@ -26,6 +26,10 @@ def gh(path):
     return json.loads(r.stdout)
 
 
+def codeberg(path):
+    return json.loads(download(f"https://codeberg.org/api/v1/{path}"))
+
+
 def find_asset(pin, release):
     return next((a for a in release["assets"] if re.fullmatch(pin["asset"], a["name"])), None)
 
@@ -37,6 +41,8 @@ def month_end(tag):
 
 def release_for(pin, version=None):
     repo = pin["repo"]
+    if repo.startswith("codeberg:"):
+        return codeberg(f"repos/{repo.split(':', 1)[1]}/releases/" + (f"tags/{version}" if version else "latest"))
     if version:
         return gh(f"repos/{repo}/releases/tags/{version}")
     if repo != "BtbN/FFmpeg-Builds":
@@ -55,7 +61,7 @@ def download(url):
 
 def upstream_hash(release, name):
     """Hash publicado en el archivo de sumas del proyecto, si lo hay."""
-    sums = {"SHA2-256SUMS", "checksums.sha256", f"{name}.sha256sum"}
+    sums = {"SHA2-256SUMS", "SHA256SUMS", "checksums.sha256", f"{name}.sha256sum"}
     for a in release["assets"]:
         if a["name"] not in sums:
             continue

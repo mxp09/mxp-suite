@@ -22,6 +22,8 @@ pub enum Tool {
     Ffprobe,
     YtDlp,
     Deno,
+    /// Fotos y carruseles.
+    GalleryDl,
     /// Motor de transcripción con el procesador.
     Asr,
     /// El mismo, con tarjeta gráfica (Vulkan).
@@ -29,11 +31,12 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Tool; 6] = [Tool::Ffmpeg, Tool::Ffprobe, Tool::YtDlp, Tool::Deno, Tool::Asr, Tool::AsrGpu];
+    pub const ALL: [Tool; 7] = [Tool::Ffmpeg, Tool::Ffprobe, Tool::YtDlp, Tool::Deno, Tool::GalleryDl, Tool::Asr, Tool::AsrGpu];
 
-    /// Sin gráfica compatible se transcribe con el procesador: no es un fallo.
+    /// Sin gráfica compatible se transcribe con el procesador, y sin el motor
+    /// de fotos funciona todo lo demás: no impiden instalar.
     pub fn essential(self) -> bool {
-        self != Tool::AsrGpu
+        !matches!(self, Tool::AsrGpu | Tool::GalleryDl)
     }
 
     pub fn exe(self) -> &'static str {
@@ -43,6 +46,7 @@ impl Tool {
             // En carpeta: arranca en 1,2 s; el .exe único se descomprime cada vez (2,5-4 s).
             Tool::YtDlp => "yt-dlp/yt-dlp.exe",
             Tool::Deno => "deno.exe",
+            Tool::GalleryDl => "gallery-dl.exe",
             Tool::Asr if std::arch::is_x86_feature_detected!("avx2") => "asr/cpu/crispasr.exe",
             Tool::Asr => "asr/legacy/crispasr.exe", // procesadores antiguos
             Tool::AsrGpu => "asr/vulkan/crispasr.exe",
@@ -55,6 +59,7 @@ impl Tool {
             Tool::Ffprobe => "FFprobe (lectura de archivos de video)",
             Tool::YtDlp => "Motor de descarga (yt-dlp)",
             Tool::Deno => "Deno (necesario para YouTube)",
+            Tool::GalleryDl => "Motor de fotos (gallery-dl)",
             Tool::Asr => "Motor de transcripción",
             Tool::AsrGpu => "Transcripción con tarjeta gráfica",
         }
@@ -82,13 +87,13 @@ pub struct ToolStatus {
 /// Sitios donde buscar, por orden. El PATH del sistema NO se usa a propósito:
 /// en la 3.x un ffmpeg viejo del usuario podía colarse y romper conversiones.
 ///
-/// Manda la copia del instalador, salvo yt-dlp: ese se actualiza solo (los
-/// sitios cambian cada pocas semanas) y su copia nueva vive en la carpeta del
-/// usuario. La otra carpeta queda de reserva si la primera falla.
+/// Manda la copia del instalador, salvo yt-dlp y gallery-dl: esos se actualizan
+/// solos (los sitios cambian cada pocas semanas) y su copia nueva vive en la
+/// carpeta del usuario. La otra carpeta queda de reserva si la primera falla.
 fn candidates(tool: Tool) -> Vec<PathBuf> {
     let user = paths::user_bin_dir().join(tool.exe());
     let bundled = paths::bundled_bin_dir().join(tool.exe());
-    if tool == Tool::YtDlp { vec![user, bundled] } else { vec![bundled, user] }
+    if matches!(tool, Tool::YtDlp | Tool::GalleryDl) { vec![user, bundled] } else { vec![bundled, user] }
 }
 
 /// Ejecuta `exe args` y devuelve la primera línea de salida, o el motivo del fallo.

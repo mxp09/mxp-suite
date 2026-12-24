@@ -1,5 +1,5 @@
 ﻿; ============================================================================
-;  MXP Suite 4 — Instalador
+;  MXP Suite — Instalador
 ;
 ;  Instalador COMPLETO: lleva dentro la app y todas sus herramientas (FFmpeg,
 ;  yt-dlp, Deno, CrispASR con su runtime). No necesita internet salvo para
@@ -13,13 +13,13 @@
 ; ============================================================================
 
 #ifndef AppVersion
-  #define AppVersion "4.0.0"
+  #define AppVersion "5.0.0"
 #endif
 
 #define AppName      "MXP Suite"
 #define AppPublisher "MXP Productions"
 #define AppExeName   "MXP Suite.exe"
-; MISMO AppId que la 3.x: así la 4.0 se instala encima y la sustituye.
+; MISMO AppId que la 3.x: así cada versión se instala encima y la sustituye.
 #define AppId        "{{8F2A6C41-3D7E-4B92-A5C8-1E9D4F7B2A63}"
 #define HFBase       "https://huggingface.co/"
 
@@ -205,7 +205,7 @@ begin
   ModelPage := CreateInputOptionPage(wpSelectTasks, 'Modelos de transcripción',
     'Elige qué modelos descargar para pasar audio y video a texto.',
     'Opcional: si no marcas ninguno, todo lo demás funciona y podrás bajarlos luego desde la app ' +
-    '(Transcribir > Gestionar modelos). Los que ya tengas no se vuelven a descargar.', False, False);
+    '(Transcribir > Modelos). Los que ya tengas no se vuelven a descargar.', False, False);
   ModelPage.Add('Todos los modelos (unos 2,3 GB)');
   for I := 0 to 2 do
   begin
@@ -213,7 +213,7 @@ begin
     else ModelPage.Add(ModelNames[I] + '   (' + SizeText(ModelSizes[I]) + ')');
   end;
   // Recomendado marcado por defecto, salvo que ya esté o se pida /NOMODELS
-  // (pruebas automáticas e instalaciones desatendidas sin bajar 574 MB).
+  // (pruebas automáticas e instalaciones desatendidas sin bajar 505 MB).
   ModelPage.Values[1] := not ModelInstalled(0) and (ExpandConstant('{param:NOMODELS|0}') = '0');
   ModelPage.CheckListBox.OnClickCheck := @ModelsChanged;
   ModelPage.CheckListBox.Height := ScaleY(96);
@@ -257,7 +257,7 @@ begin
         except
           // Los modelos son opcionales: sin red se instala igual y se bajan luego.
           MsgBox('No se pudieron descargar los modelos de transcripción:' + #13#10 + GetExceptionMessage + #13#10#13#10 +
-                 'MXP Suite se instalará igualmente. Podrás descargarlos luego desde la app (Transcribir > Gestionar modelos).',
+                 'MXP Suite se instalará igualmente. Podrás descargarlos luego desde la app (Transcribir > Modelos).',
                  mbInformation, MB_OK);
         end;
       finally

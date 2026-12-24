@@ -6,6 +6,7 @@
 
 pub mod errors;
 pub mod info;
+pub mod photos;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -25,6 +26,7 @@ const THUMBNAIL_FORMATS: &[&str] = &["mp3", "m4a", "mp4", "m4v", "mov", "mkv", "
 pub enum Kind {
     Video,
     Audio,
+    Photos,
 }
 
 /// Sesión del usuario: las cookies de su navegador o un cookies.txt.
@@ -156,6 +158,7 @@ fn download_args(r: &Request, work: &Path) -> Vec<String> {
             };
             push(&["-f", &format!("{first}bestaudio/best"), "-x", "--audio-format", &fmt, "--audio-quality", &format!("{}K", r.audio_bitrate)]);
         }
+        Kind::Photos => {} // van por gallery-dl (photos.rs)
         Kind::Video => {
             // WEBM solo admite VP9/AV1 + Opus; si el sitio no los tiene, sale en MKV.
             let webm = fmt == "webm";
@@ -203,10 +206,10 @@ fn download_args(r: &Request, work: &Path) -> Vec<String> {
     }
     push(&[
         "--no-mtime", "--windows-filenames",
-        // Nombre largo + carpeta profunda superaba los 260 caracteres.
-        "--trim-filenames", "140",
         "-N", "4",
-        "-o", &template(work, "%(title)s.%(ext)s"),
+        // Nombre largo + carpeta profunda superaba los 260 caracteres. No vale
+        // --trim-filenames: recorta la ruta entera y se lía con los puntos.
+        "-o", &template(work, "%(title).120s.%(ext)s"),
         "--quiet", "--progress", "--newline", "--progress-delta", "0.2",
         "--progress-template", "download:MXPPROG %(progress.{status,downloaded_bytes,total_bytes,total_bytes_estimate,speed,eta})j",
         "--progress-template", "postprocess:MXPPP %(progress.status)s",
@@ -315,12 +318,21 @@ fn with_fallbacks<T>(cancel: &Cancel, mut go: impl FnMut(&Path, bool) -> Result<
     Err(if cancel.is_set() { cancelled() } else { first })
 }
 
+pub fn work_dir(id: &str, r: &Request) -> PathBuf {
+    r.output_dir.join(format!(".mxp-{id}"))
+}
+
 /// Descarga completa. Trabaja en una carpeta oculta y propia junto al destino:
 /// así nada choca, cancelar es borrarla y una descarga cortada se puede retomar.
 pub fn download(id: &str, r: &Request, cancel: &Cancel, on: &mut dyn FnMut(&Progress)) -> Result<Done, DownloadError> {
-    let work = r.output_dir.join(format!(".mxp-{id}"));
+    let work = work_dir(id, r);
     std::fs::create_dir_all(&work).map_err(|e| classify(&e.to_string()))?;
     platform::hide_path(&work);
+    if r.kind == Kind::Photos {
+        let done = photos::download(r, &work, cancel, on);
+        let _ = std::fs::remove_dir_all(&work);
+        return done;
+    }
     let extra = download_args(r, &work);
 
     let mut attempt = |exe: &Path, impersonate: bool, source: &[String]| {
@@ -352,6 +364,13 @@ pub fn download(id: &str, r: &Request, cancel: &Cancel, on: &mut dyn FnMut(&Prog
         let moved = publish(&work, &r.output_dir, file, r.split_chapters).map_err(|e| classify(&e.to_string()))?;
         Ok(Done { title: p.title, file: moved })
     });
+    // Un enlace pegado en lote sin analizar puede ser solo de fotos.
+    let outcome = match outcome {
+        Err(e) if r.kind == Kind::Video && r.item.is_none() && matches!(e.category.as_str(), "no_video" | "unsupported" | "no_formats") => {
+            photos::download(r, &work, cancel, on).map_err(|p| if p.category == CANCELLED || p.category == "session" { p } else { e })
+        }
+        other => other,
+    };
     let _ = std::fs::remove_dir_all(&work);
     outcome
 }
@@ -372,6 +391,13 @@ fn publish(work: &Path, dest: &Path, main: &Path, chapters: bool) -> std::io::Re
         }
     }
     Ok(result)
+}
+
+/// Título → nombre de archivo o carpeta válido en Windows.
+pub fn safe_name(title: &str) -> String {
+    let s: String = title.chars().map(|c| if c.is_control() || "\\/:*?\"<>|".contains(c) { '_' } else { c }).take(120).collect();
+    let s = s.trim().trim_end_matches(['.', ' ']);
+    if s.is_empty() { "Sin título".into() } else { s.into() }
 }
 
 /// "video.mp4" → "video (2).mp4" si ya existe.
@@ -404,7 +430,7 @@ mod tests {
         let a = download_args(&request(Kind::Video, "MP4"), Path::new("C:\\100% Iván"));
         assert!(after(&a, "-S").starts_with("res:1080,vcodec:h264"));
         assert!(!after(&a, "-f").contains("height"));
-        assert_eq!(after(&a, "-o"), "C:\\100%% Iván\\%(title)s.%(ext)s");
+        assert_eq!(after(&a, "-o"), "C:\\100%% Iván\\%(title).120s.%(ext)s");
     }
 
     #[test]

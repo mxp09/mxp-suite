@@ -40,5 +40,12 @@
     "asset": "crispasr-windows-x86_64-vulkan\\.zip",
     "url": "https://github.com/CrispStrobe/CrispASR/releases/download/v0.8.61/crispasr-windows-x86_64-vulkan.zip",
     "sha256": "528de6bcf1c98691a7c6900ab2599c194725b62613b77429ea534b43b70a8071"
+  },
+  "gallery-dl": {
+    "repo": "codeberg:mikf/gallery-dl",
+    "version": "v1.32.23",
+    "asset": "gallery-dl\\.exe",
+    "url": "https://codeberg.org/mikf/gallery-dl/releases/download/v1.32.23/gallery-dl.exe",
+    "sha256": "558efa58ac58504c2a2612f91598f6d60cd55d7a07bf7b075007c89ad2c68397"
   }
 }

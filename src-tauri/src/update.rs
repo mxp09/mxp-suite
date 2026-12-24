@@ -39,7 +39,7 @@ fn find_sum(sums: &str, name: &str) -> Option<String> {
 }
 
 fn parse_version(s: &str) -> Vec<u64> {
-    s.split('.').map(|p| p.parse().unwrap_or(0)).collect()
+    s.trim_start_matches('v').split('.').map(|p| p.parse().unwrap_or(0)).collect()
 }
 
 pub fn is_newer(candidate: &str, current: &str) -> bool {
@@ -158,6 +158,8 @@ struct EngineState {
     last_check: u64,
     #[serde(default)]
     nightly_check: u64,
+    #[serde(default)]
+    photos_check: u64,
 }
 
 fn state_path() -> PathBuf {
@@ -200,10 +202,19 @@ fn install_ytdlp(repo: &str, tag: &str, target: &Path) -> Result<(), String> {
         let _ = std::fs::remove_dir_all(&fresh);
         return Err(format!("el yt-dlp nuevo no arranca: {e}"));
     }
+    // Apartar y no borrar: con una descarga en marcha, borrar se quedaría a
+    // medias y dejaría un yt-dlp roto. Renombrar es todo o nada.
+    let old = target.with_extension("old");
+    let _ = std::fs::remove_dir_all(&old);
     if target.exists() {
-        std::fs::remove_dir_all(target).map_err(|e| format!("hay una descarga usándolo: {e}"))?;
+        std::fs::rename(target, &old).map_err(|e| format!("hay una descarga usándolo: {e}"))?;
     }
-    std::fs::rename(&fresh, target).map_err(|e| e.to_string())
+    let r = std::fs::rename(&fresh, target).map_err(|e| e.to_string());
+    if r.is_err() {
+        let _ = std::fs::rename(&old, target);
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    r
 }
 
 /// Actualiza yt-dlp si hay versión nueva. Sin red o si algo falla, no pasa
@@ -225,6 +236,38 @@ pub fn update_ytdlp_if_stale(force: bool) -> Result<Option<String>, String> {
     tools::forget(tools::Tool::YtDlp);
     tracing::info!("yt-dlp actualizado a {tag}");
     Ok(Some(tag))
+}
+
+/// Lo mismo para gallery-dl, que publica en Codeberg y es un solo exe.
+pub fn update_gallerydl_if_stale() -> Result<(), String> {
+    let mut st = load_state();
+    if now().saturating_sub(st.photos_check) < CHECK_EVERY.as_secs() {
+        return Ok(());
+    }
+    const API: &str = "https://codeberg.org/api/v1/repos/mikf/gallery-dl/releases/latest";
+    let j: serde_json::Value = serde_json::from_str(&net::get_text(API)?).map_err(|e| e.to_string())?;
+    let tag = j["tag_name"].as_str().ok_or("respuesta inesperada de Codeberg")?;
+    st.photos_check = now();
+    save_state(&st);
+    let current = tools::check(tools::Tool::GalleryDl).version.unwrap_or_default();
+    if !is_newer(tag, &current) {
+        return Ok(());
+    }
+    const ASSET: &str = "gallery-dl.exe";
+    let base = format!("https://codeberg.org/mikf/gallery-dl/releases/download/{tag}/");
+    let expected = find_sum(&net::get_text(&format!("{base}SHA256SUMS"))?, ASSET).ok_or("sin huella publicada para gallery-dl")?;
+    let target = paths::user_bin_dir().join(ASSET);
+    let fresh = paths::user_bin_dir().join("gallery-dl.new.exe");
+    std::fs::create_dir_all(paths::user_bin_dir()).map_err(|e| e.to_string())?;
+    net::download(&format!("{base}{ASSET}"), &fresh, &expected, &Cancel::default(), &mut |_, _| {})?;
+    if let Err(e) = tools::probe(&fresh, &["--version"], Duration::from_secs(30)) {
+        let _ = std::fs::remove_file(&fresh);
+        return Err(format!("el gallery-dl nuevo no arranca: {e}"));
+    }
+    std::fs::rename(&fresh, &target).map_err(|e| e.to_string())?;
+    tools::forget(tools::Tool::GalleryDl);
+    tracing::info!("gallery-dl actualizado a {tag}");
+    Ok(())
 }
 
 /// El yt-dlp de hoy ("nightly"): trae los arreglos días antes. Se baja solo si
@@ -256,6 +299,7 @@ mod tests {
     fn versions() {
         assert!(is_newer("4.0.0", "3.2.1"));
         assert!(is_newer("3.10.0", "3.9.9"));
+        assert!(is_newer("v1.33.0", "1.32.23") && !is_newer("v1.32.23", "1.32.23")); // gallery-dl
         assert!(!is_newer("3.2.1", "3.2.1"));
         assert!(is_newer("3.2.1.1", "3.2.1"));
     }

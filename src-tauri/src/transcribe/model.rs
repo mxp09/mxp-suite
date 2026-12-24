@@ -40,6 +40,21 @@ impl Span {
     fn of(words: Vec<Word>) -> Span {
         Span { start: words[0].start, end: words[words.len() - 1].end, words, edited: None }
     }
+    /// Sus palabras. Si se corrigió la frase, el tiempo se reparte entre las
+    /// palabras nuevas según lo largas que son.
+    fn timed_words(&self) -> Vec<Word> {
+        let Some(text) = &self.edited else { return self.words.clone() };
+        let len = |w: &str| w.chars().count() as f64;
+        let per_char = (self.end - self.start) / text.split_whitespace().map(len).sum::<f64>().max(1.0);
+        let mut at = self.start;
+        text.split_whitespace()
+            .map(|w| {
+                let start = at;
+                at += len(w) * per_char;
+                Word { start, end: at, text: format!(" {w}"), p: 1.0 }
+            })
+            .collect()
+    }
     pub fn text(&self) -> String {
         match &self.edited {
             Some(t) => t.clone(),
@@ -89,6 +104,11 @@ impl Transcript {
         out
     }
 
+    /// Todas las palabras, con las correcciones ya puestas.
+    pub fn corrected_words(&self) -> Vec<Word> {
+        self.sentences().iter().flat_map(Span::timed_words).collect()
+    }
+
     pub fn paragraphs(&self) -> Vec<Span> {
         let sentences = self.sentences();
         let mut out = Vec::new();
@@ -111,12 +131,8 @@ impl Transcript {
     pub fn subtitles(&self) -> Vec<Span> {
         let mut out = Vec::new();
         for s in self.sentences() {
-            if s.edited.is_some() {
-                out.push(s); // frase editada: se respeta entera
-                continue;
-            }
             let mut cur: Vec<Word> = Vec::new();
-            for w in s.words {
+            for w in s.timed_words() {
                 let candidate: String = cur.iter().chain(std::iter::once(&w)).map(|w| w.text.as_str()).collect();
                 let too_long = candidate.trim().chars().count() > SUB_MAX_CHARS * 2;
                 let too_slow = !cur.is_empty() && w.end - cur[0].start > SUB_MAX_SECONDS;
@@ -137,7 +153,7 @@ impl Transcript {
             Granularity::Paragraph => self.paragraphs(),
             Granularity::Sentence => self.sentences(),
             Granularity::Subtitle => self.subtitles(),
-            Granularity::Word => self.words.iter().map(|w| Span::of(vec![w.clone()])).collect(),
+            Granularity::Word => self.corrected_words().into_iter().map(|w| Span::of(vec![w])).collect(),
         }
     }
 
@@ -206,6 +222,19 @@ pub(crate) mod tests {
         t.edit(0, " Hola mundo. ").unwrap();
         assert_eq!(t.edits[0], None);
         assert!(t.edit(7, "x").is_err());
+    }
+
+    #[test]
+    fn correcting_a_long_sentence_keeps_subtitles_short() {
+        let mut t = sample();
+        t.words = (0..38).map(|i| Word { start: i as f64 * 0.4, end: i as f64 * 0.4 + 0.4, text: " palabra".into(), p: 1.0 }).collect();
+        let fixed = "corregida ".repeat(38);
+        t.edit(0, &fixed).unwrap();
+        let subs = t.subtitles();
+        assert!(subs.len() > 3 && subs.iter().all(|s| s.text().chars().count() <= SUB_MAX_CHARS * 2 && s.end - s.start <= SUB_MAX_SECONDS + 0.01));
+        assert_eq!(subs.iter().map(|s| s.text()).collect::<Vec<_>>().join(" "), fixed.trim());
+        assert!((subs.last().unwrap().end - 15.2).abs() < 1e-6);
+        assert!(t.spans(Granularity::Word).iter().all(|w| w.text() == "corregida"));
     }
 
     #[test]

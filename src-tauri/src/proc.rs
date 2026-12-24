@@ -113,9 +113,16 @@ impl TempDir {
     pub fn new(prefix: &str) -> Result<Self, String> {
         use std::sync::atomic::{AtomicU32, Ordering};
         static N: AtomicU32 = AtomicU32::new(0);
-        let p = std::env::temp_dir().join(format!("mxp_{prefix}_{}_{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
-        std::fs::create_dir_all(&p).map_err(|e| e.to_string())?;
-        Ok(TempDir(p))
+        loop {
+            let p = std::env::temp_dir().join(format!("mxp_{prefix}_{}_{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+            // create_dir y no create_dir_all: si ya existe (restos de un cierre
+            // brusco), se usa otra. Siempre se empieza con una carpeta vacía.
+            match std::fs::create_dir(&p) {
+                Ok(()) => return Ok(TempDir(p)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(format!("no se puede usar la carpeta temporal: {e}")),
+            }
+        }
     }
 }
 

@@ -102,11 +102,13 @@ fn chunk(agent: &ureq::Agent, url: &str, dest: &Path, have: &mut u64, total: &mu
     file.seek(SeekFrom::Start(*have)).map_err(disk)?;
     let mut body = resp.into_body().into_reader();
     let mut buf = vec![0u8; 1 << 18];
+    let before = *have;
     loop {
         cancel.check()?;
         let n = body.read(&mut buf).map_err(|e| format!("se cortó la descarga: {e}"))?;
         if n == 0 {
-            return Ok(());
+            // Sin avanzar nada cuenta como fallo: si no, se reintentaría sin fin.
+            return if *have > before { Ok(()) } else { Err("el servidor cortó la descarga".into()) };
         }
         file.write_all(&buf[..n]).map_err(disk)?;
         *have += n as u64;

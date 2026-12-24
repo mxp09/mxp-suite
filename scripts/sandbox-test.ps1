@@ -12,19 +12,21 @@
     .\scripts\sandbox-test.ps1                      # todos
     .\scripts\sandbox-test.ps1 -Scenarios clean     # uno
 #>
-param([string[]]$Scenarios = @("clean", "offline", "accents", "upgrade"))
+param([string[]]$Scenarios = @("clean", "offline", "accents", "upgrade", "upgrade4"))
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 $Sandbox = "$env:SystemRoot\System32\WindowsSandbox.exe"
 if (-not (Test-Path $Sandbox)) { throw "Windows Sandbox no está activado. Mira la ayuda de este script (Get-Help $PSCommandPath)." }
-if (-not (Get-ChildItem "$Root\dist\installer\MXP_Downloader_Setup_v4*.exe" -ErrorAction SilentlyContinue)) { throw "Falta el instalador: ejecuta antes scripts\release.ps1" }
+if (-not (Get-ChildItem "$Root\dist\installer\MXP_Downloader_Setup_v5*.exe" -ErrorAction SilentlyContinue)) { throw "Falta el instalador: ejecuta antes scripts\release.ps1" }
 
-# La 3.2.1 publicada, para el escenario de actualización.
+# Las versiones ya publicadas, para los escenarios de actualización.
 $legacy = "$Root\dist\installer\legacy"
-if ($Scenarios -contains "upgrade" -and -not (Get-ChildItem "$legacy\*.exe" -ErrorAction SilentlyContinue)) {
-    New-Item -ItemType Directory -Force $legacy | Out-Null
-    gh release download v3.2.1 --repo mxp09/mxp-suite --pattern "*.exe" --dir $legacy
+New-Item -ItemType Directory -Force $legacy | Out-Null
+foreach ($v in @{ upgrade = "3.2.1"; upgrade4 = "4.0.0" }.GetEnumerator()) {
+    if ($Scenarios -contains $v.Key -and -not (Test-Path "$legacy\MXP_Downloader_Setup_v$($v.Value).exe")) {
+        gh release download "v$($v.Value)" --repo mxp09/mxp-suite --pattern "*.exe" --dir $legacy
+    }
 }
 
 foreach ($s in $Scenarios) {

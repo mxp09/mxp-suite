@@ -8,9 +8,12 @@
   const links = () => $('#url').value.split(/\s+/).filter((l) => /^https?:\/\/\S+\.\S+/i.test(l));
 
   // ── Opciones ──
+  let current = null; // el enlace que se está viendo: { url, info, ready }
+  /** Un enlace que solo tiene fotos manda sobre el modo elegido. */
+  const mode = () => (current?.info?.photos ? 'photos' : settings.mode);
   function renderMode() {
-    $$('.mode').forEach((b) => { const on = b.dataset.mode === settings.mode; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); });
-    $$('[data-for]').forEach((el) => (el.hidden = !el.dataset.for.split(' ').includes(settings.mode)));
+    $$('.mode').forEach((b) => { const on = b.dataset.mode === mode(); b.disabled = !on && !!current?.info?.photos; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); });
+    $$('[data-for]').forEach((el) => (el.hidden = !el.dataset.for.split(' ').includes(mode())));
     if (['WAV', 'FLAC'].includes(settings.audio_format)) $('#bitrate-row').hidden = true;
     const q = QUALITIES.find(([v]) => v === settings.resolution_height);
     $('#mode-video').textContent = `${settings.video_format}, ${q[1].toLowerCase()}`;
@@ -23,7 +26,7 @@
 
   function setup() {
     const s = settings;
-    if (!['video', 'audio', 'text'].includes(s.mode)) s.mode = s.mode === 'audio_only' ? 'audio' : 'video';
+    if (!['video', 'audio', 'text', 'photos'].includes(s.mode)) s.mode = s.mode === 'audio_only' ? 'audio' : 'video';
     s.video_format ||= 'MP4';
     s.audio_format ||= 'MP3';
     s.audio_bitrate = `${parseInt(s.audio_bitrate) || 320} kbps`;
@@ -53,16 +56,14 @@
   $('#text-options').onclick = () => MXP.showPage('transcribe');
 
   // ── Vista previa ──
-  let current = null; // { url, info, ready: Promise }
-
   function paint(info, state = '') {
     const top = Math.max(0, ...(info?.qualities || []));
-    const bits = info ? [info.uploader, fmtTime(info.duration), info.extractor_key?.replace(/^Youtube.*/, 'YouTube'), top && `Hasta ${top}p`].filter(Boolean) : [];
+    const bits = info ? [info.uploader, fmtTime(info.duration), info.extractor_key?.replace(/^Youtube.*/, 'YouTube'), top && `Hasta ${top}p`, info.photos && (info.photos === 1 ? '1 foto' : `${info.photos === 100 ? 'Más de 100' : info.photos} fotos`)].filter(Boolean) : [];
     const thumb = /^https:\/\//.test(info?.thumbnail || '') ? info.thumbnail : '';
     $('#preview').innerHTML = `<div class="thumb">${thumb ? '' : icon('movie', '')}</div><div class="info">
       ${info?.title ? `<div class="title">${esc(info.title)}</div>` : ''}
       ${bits.length ? `<div class="row wrap">${bits.map((b) => `<span class="pill">${esc(b)}</span>`).join('')}</div>` : ''}${state}</div>`;
-    if (thumb) $('.thumb').style.backgroundImage = `url("${encodeURI(thumb).replace(/"/g, '%22')}")`;
+    if (thumb) $('.thumb').style.backgroundImage = `url("${thumb.replace(/["\\\s]/g, encodeURIComponent)}")`;
     // Las calidades que este video no tiene se ven apagadas.
     $$('#quality button').forEach((b) => (b.disabled = top > 0 && Number(b.dataset.v) > top));
   }
@@ -73,6 +74,7 @@
     $('#go span').textContent = list.length > 1 ? `Descargar ${list.length}` : 'Descargar';
     if (!force && current?.url === list[0] && list.length === 1) return;
     current = null;
+    renderMode();
     closePlaylist();
     if (list.length !== 1) {
       paint(null, `<span class="dim">${list.length ? `${list.length} enlaces listos para descargar.` : 'Aquí verás el video antes de descargarlo.'}</span>`);
@@ -86,6 +88,7 @@
       me.info = info;
       if (!mine()) return;
       paint(info);
+      renderMode();
       if (info.is_playlist) openPlaylist(me.url);
     }, (e) => {
       if (mine()) paint(null, `<span class="bad">${esc(e.message)}</span><small>${esc(e.hint)}</small>`);
@@ -158,24 +161,24 @@
 
   // ── Descargar ──
   function request() {
-    const audio = settings.mode === 'audio';
+    const audio = mode() === 'audio', photos = mode() === 'photos';
     return {
-      kind: settings.mode, quality: audio ? null : Number(settings.resolution_height) || null,
-      format: (audio ? settings.audio_format : settings.video_format).toLowerCase(), audio_bitrate: parseInt(settings.audio_bitrate),
+      kind: mode(), quality: audio ? null : Number(settings.resolution_height) || null,
+      format: photos ? 'fotos' : (audio ? settings.audio_format : settings.video_format).toLowerCase(), audio_bitrate: parseInt(settings.audio_bitrate),
       output_dir: settings.output_dir, session: MXP.session(), ...MXP.parseRange($('#trim-start').value, $('#trim-end').value),
-      subtitles: (!audio && $('#subs').value) || null, skip_sponsors: $('#sponsors').checked, split_chapters: $('#chapters').checked,
+      subtitles: (!audio && !photos && $('#subs').value) || null, skip_sponsors: $('#sponsors').checked, split_chapters: $('#chapters').checked,
     };
   }
 
   $('#go').onclick = async () => {
     const list = links();
     if (!list.length) { toast($('#url').value.trim() ? 'Eso no parece un enlace. Tiene que empezar por https://' : 'Pega primero un enlace.'); $('#url').focus(); return; }
-    let base;
-    try { base = settings.mode === 'text' ? null : request(); } catch (e) { toast(e.message); $('#more').open = true; return; }
     $('#go').disabled = true;
     try {
       // Con un solo enlace se espera al análisis: puede ser una lista entera.
       if (list.length === 1 && current?.url === list[0]) await current.ready;
+      let base;
+      try { base = mode() === 'text' ? null : request(); } catch (e) { toast(e.message); $('#more').open = true; return; }
       const items = entries ? entries.filter((_, i) => !skipped.has(i)) : list.map((url) => ({ url, title: (list.length === 1 && current?.info?.title) || url, item: null }));
       if (!items.length) { toast(loading ? 'La lista aún está cargando.' : 'Marca al menos un video.'); return; }
       if (!base) { if (!(await MXP.transcribe(items.map((e) => ({ source: e.url, title: e.title }))))) return; }

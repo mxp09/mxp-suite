@@ -12,7 +12,7 @@ use crate::download::{errors::DownloadError, info, Session};
 use crate::jobs::{Job, NewJob, Queue};
 use crate::proc::{Cancel, CANCELLED};
 use crate::transcribe::{self, export, library, model::Granularity, models};
-use crate::{media, paths, platform, store, tools, update};
+use crate::{download, media, paths, platform, store, tools, update};
 
 /// Trabajo que tarda, fuera del hilo de la ventana.
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
@@ -228,7 +228,7 @@ pub async fn library_export(ids: Vec<String>, format: String, path: PathBuf, gra
         let many = path.is_dir();
         for id in &ids {
             let t = library::open(id)?;
-            let to = if many { crate::download::unique(&path.join(format!("{}.{format}", safe_name(&t.source)))) } else { path.clone() };
+            let to = if many { download::unique(&path.join(format!("{}.{format}", download::safe_name(&t.source)))) } else { path.clone() };
             // El formato manda sobre la extensión: esto solo escribe documentos.
             if !export::FORMATS.contains(&format.as_str()) || !has_extension(&to, &format) {
                 return Err("El nombre del archivo no corresponde al formato elegido.".into());
@@ -242,12 +242,6 @@ pub async fn library_export(ids: Vec<String>, format: String, path: PathBuf, gra
 
 fn has_extension(p: &Path, ext: &str) -> bool {
     p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext))
-}
-
-fn safe_name(title: &str) -> String {
-    let s: String = title.chars().map(|c| if c.is_control() || "\\/:*?\"<>|".contains(c) { '_' } else { c }).take(120).collect();
-    let s = s.trim().trim_end_matches('.');
-    if s.is_empty() { "transcripción".into() } else { s.into() }
 }
 
 #[tauri::command]
