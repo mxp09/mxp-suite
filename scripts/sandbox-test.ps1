@@ -49,11 +49,17 @@ foreach ($s in $Scenarios) {
 "@ | Set-Content $wsb -Encoding UTF8
 
     Write-Host "`n==> Escenario '$s' (Windows limpio$(if ($net -eq 'Disable') {', sin red'}))" -ForegroundColor Cyan
+    $begin = Get-Date
     Start-Process $Sandbox $wsb
     $deadline = (Get-Date).AddMinutes(40)
     while (-not (Test-Path "$res\done.txt") -and (Get-Date) -lt $deadline) { Start-Sleep 10 }
     # Solo puede haber un Sandbox a la vez: esperar a que se cierre del todo.
-    while (Get-Process WindowsSandboxClient, WindowsSandboxRemoteSession -ErrorAction SilentlyContinue) { Start-Sleep 5 }
+    # Si su ventana se queda colgada tras apagarse, se cierra (solo la nuestra).
+    $closing = Get-Date
+    while ($w = Get-Process WindowsSandboxClient, WindowsSandboxRemoteSession, WindowsSandboxServer -ErrorAction SilentlyContinue) {
+        if ((Get-Date) -gt $closing.AddSeconds(40)) { $w | Where-Object { $_.StartTime -ge $begin } | Stop-Process -Force }
+        Start-Sleep 5
+    }
     if (Test-Path "$res\summary.txt") { Get-Content "$res\summary.txt" } else { Write-Host "Sin resultados (¿se colgó?)" -ForegroundColor Red }
     if (Test-Path "$res\selftest.json") {
         $r = Get-Content "$res\selftest.json" -Raw | ConvertFrom-Json

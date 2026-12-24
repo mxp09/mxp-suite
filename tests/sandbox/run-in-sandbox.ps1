@@ -75,11 +75,17 @@ if (Test-Path $exe) {
     Note "autoprueba (código, 0 = bien)" $p.ExitCode
     Note "autoprueba (segundos)" ([int]((Get-Date) - $t0).TotalSeconds)
 
+    # Edge se actualiza solo recién arrancado Windows: así se ve si coincide.
+    $wv = "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application"
+    function WebView { ((Get-ChildItem $wv -Directory -ErrorAction SilentlyContinue).Name -join ", ") + " | actualizando: " + [bool](Get-Process MicrosoftEdgeUpdate, setup -ErrorAction SilentlyContinue) }
+    Note "WebView2 antes de abrir" (WebView)
+
     # La ventana de verdad: tiene que abrir y seguir viva (WebView2, permisos…).
     $p = Start-Process $exe -PassThru
     Start-Sleep 12
     $p.Refresh()
     Note "ventana abierta tras 12 s" (-not $p.HasExited -and $p.MainWindowTitle -eq "MXP Suite")
+    Note "WebView2 después de abrir" (WebView)
     Note "RAM de la app (MB)" ([int]($p.WorkingSet64 / 1MB))
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds

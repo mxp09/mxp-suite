@@ -42,18 +42,37 @@ pub fn fatal_message(title: &str, body: &str) {
 
 const WEBVIEW2_GUID: &str = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
 
-/// Versión instalada de WebView2, o None. Rutas oficiales de Microsoft:
+/// ¿Dice el registro que WebView2 está? Rutas oficiales de Microsoft:
 /// por máquina (32/64 bits) y por usuario.
-pub fn webview2_version() -> Option<String> {
+fn webview2_registered() -> bool {
     let keys = [
         (HKEY_LOCAL_MACHINE, format!(r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_GUID}")),
         (HKEY_LOCAL_MACHINE, format!(r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_GUID}")),
         (HKEY_CURRENT_USER, format!(r"Software\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_GUID}")),
     ];
-    keys.iter().find_map(|(root, path)| {
-        let v: String = RegKey::predef(*root).open_subkey(path).ok()?.get_value("pv").ok()?;
-        (!v.is_empty() && v != "0.0.0.0").then_some(v)
+    keys.iter().any(|(root, path)| {
+        let v = RegKey::predef(*root).open_subkey(path).and_then(|k| k.get_value::<String, _>("pv"));
+        v.is_ok_and(|v| !v.is_empty() && v != "0.0.0.0")
     })
+}
+
+/// La versión de WebView2 que de verdad se puede abrir ahora. El registro no
+/// basta: mientras Edge se actualiza dice que está, pero sus archivos no, y la
+/// ventana fallaba. Si es eso, se espera a que termine (90 s como mucho).
+pub fn webview2_version() -> Result<String, String> {
+    let start = std::time::Instant::now();
+    loop {
+        if let Ok(v) = tauri::webview_version() {
+            return Ok(v);
+        }
+        if !webview2_registered() {
+            return Err("no está instalado. Vuelve a ejecutar el instalador de MXP Suite: lo instala solo.".into());
+        }
+        if start.elapsed().as_secs() >= 90 {
+            return Err("se está actualizando o está dañado. Espera unos minutos y vuelve a abrir MXP Suite; si sigue igual, reinicia el PC.".into());
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 }
 
 /// (versión legible, número de build). Windows 10 1809 = build 17763.

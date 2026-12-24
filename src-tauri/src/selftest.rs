@@ -141,7 +141,7 @@ pub fn run(full: bool) -> Report {
         "webview2",
         "Microsoft Edge WebView2",
         true,
-        platform::webview2_version().map(|v| format!("versión {v}")).ok_or_else(|| "no instalado".into()),
+        platform::webview2_version().map(|v| format!("versión {v}")),
     ));
     checks.push(check("data-dir", "Carpeta de datos", true, writable(&paths::app_data_dir())));
     checks.push(check("downloads-dir", "Carpeta de descargas", true, writable(&paths::default_download_dir())));

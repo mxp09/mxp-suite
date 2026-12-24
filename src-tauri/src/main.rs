@@ -30,12 +30,11 @@ fn main() {
     }
 
     // Sin WebView2 Tauri no puede abrir la ventana: mejor un mensaje claro que un cierre mudo.
-    if platform::webview2_version().is_none() {
-        tracing::error!("WebView2 no está instalado");
+    if let Err(e) = platform::webview2_version() {
+        tracing::error!("WebView2: {e}");
         platform::fatal_message(
             "MXP Suite necesita Microsoft Edge WebView2",
-            "Falta un componente de Windows (Microsoft Edge WebView2).\n\n\
-             Vuelve a ejecutar el instalador de MXP Suite: lo instala solo.",
+            &format!("Un componente de Windows (Microsoft Edge WebView2) {e}"),
         );
         std::process::exit(2);
     }
