@@ -29,6 +29,10 @@ fn main() {
         std::process::exit(selftest::run_cli(&args));
     }
 
+    if args.iter().any(|a| a == "--has-webview2") {
+        std::process::exit(tauri::webview_version().is_err().into()); // lo pregunta el instalador
+    }
+
     // Sin WebView2 Tauri no puede abrir la ventana: mejor un mensaje claro que un cierre mudo.
     if let Err(e) = platform::webview2_version() {
         tracing::error!("WebView2: {e}");

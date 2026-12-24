@@ -180,16 +180,6 @@ begin
     ModelTotal.Caption := ModelTotal.Caption + '   ·   Libre en disco: ' + SizeText(Free);
 end;
 
-function WebView2Installed: Boolean;
-var
-  V: String;
-begin
-  Result :=
-    (RegQueryStringValue(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', V) and (V <> '') and (V <> '0.0.0.0')) or
-    (RegQueryStringValue(HKLM, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', V) and (V <> '') and (V <> '0.0.0.0')) or
-    (RegQueryStringValue(HKCU, 'Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', 'pv', V) and (V <> '') and (V <> '0.0.0.0'));
-end;
-
 procedure InitializeWizard;
 var
   I: Integer;
@@ -289,17 +279,6 @@ var
   Summary: String;
   Ok: Boolean;
 begin
-  if CurStep = ssInstall then
-  begin
-    // WebView2: Windows 11 lo trae; si falta, se instala ahora (por usuario, sin admin).
-    if not WebView2Installed then
-    begin
-      WizardForm.StatusLabel.Caption := 'Instalando Microsoft Edge WebView2...';
-      ExtractTemporaryFile('MicrosoftEdgeWebview2Setup.exe');
-      Exec(ExpandConstant('{tmp}\MicrosoftEdgeWebview2Setup.exe'), '/silent /install', '', SW_HIDE, ewWaitUntilTerminated, Code);
-    end;
-  end;
-
   if CurStep = ssPostInstall then
   begin
     // Modelos descargados → %APPDATA%\MXP_Downloader\models (donde los busca la app).
@@ -308,6 +287,16 @@ begin
       if FileExists(ExpandConstant('{tmp}\') + ModelFiles[I]) and not ModelInstalled(I) then
         if not RenameFile(ExpandConstant('{tmp}\') + ModelFiles[I], ModelsDir + '\' + ModelFiles[I]) then
           CopyFile(ExpandConstant('{tmp}\') + ModelFiles[I], ModelsDir + '\' + ModelFiles[I], False);
+
+    // WebView2: Windows 11 lo trae. Si falta o está roto, se instala ahora (por
+    // usuario, sin admin). Lo mira la propia app: el registro a veces miente.
+    if not Exec(ExpandConstant('{app}\{#AppExeName}'), '--has-webview2', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+    begin
+      WizardForm.StatusLabel.Caption := 'Instalando Microsoft Edge WebView2...';
+      ExtractTemporaryFile('MicrosoftEdgeWebview2Setup.exe');
+      Exec(ExpandConstant('{tmp}\MicrosoftEdgeWebview2Setup.exe'), '/silent /install', '', SW_HIDE, ewWaitUntilTerminated, Code);
+      Log('WebView2: instalador de Microsoft terminado con código ' + IntToStr(Code));
+    end;
 
     // Autoprueba real en ESTE PC antes de dar la instalación por buena.
     WizardForm.StatusLabel.Caption := 'Comprobando que todo funciona en este PC...';
