@@ -12,7 +12,7 @@
     .\scripts\sandbox-test.ps1                      # todos
     .\scripts\sandbox-test.ps1 -Scenarios clean     # uno
 #>
-param([string[]]$Scenarios = @("clean", "offline", "accents", "upgrade", "upgrade4"))
+param([string[]]$Scenarios = @("clean", "nowebview", "offline", "accents", "upgrade", "upgrade4"))
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot

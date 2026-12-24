@@ -7,6 +7,7 @@
     clean    Windows limpio con internet: todo, incluidas descargas y transcripción.
     offline  Sin red: la instalación debe funcionar igual; solo falla lo que necesita red.
     accents  Instalación y descargas en carpetas con acentos, ñ y espacios.
+    nowebview Windows sin WebView2 (como muchos Windows 10): lo instala él.
     upgrade  Primero la 3.2.1 (Python) con datos del usuario y encima la nueva.
     upgrade4 Primero la 4.0.0 y encima la nueva; después se desinstala.
 #>
@@ -32,14 +33,17 @@ $setup = Get-ChildItem "$Inst\MXP_Downloader_Setup_v5*.exe" | Select-Object -Fir
 $args = @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/NOMODELS=1", "/LOG=`"$Out\install.log`"")
 
 # Windows Sandbox mezcla los archivos de WebView2 de este PC con un registro más
-# viejo, y no abre. En "clean" se deja roto a propósito: el instalador debe
-# repararlo. En los demás se arregla antes, porque sin red no hay reparación.
+# viejo, y no abre: se arregla antes de empezar. (Comprobado: con ese desajuste
+# el instalador se deshace entero en vez de dejar una app que no abre.)
 $guid = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 $real = Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application\*\EBWebView" -Directory | ForEach-Object Parent | Sort-Object { [version]$_.Name } | Select-Object -Last 1
 $update = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate"
 $pv = (Get-ItemProperty "$update\Clients\$guid" -ErrorAction SilentlyContinue).pv
 Note "WebView2 de fábrica" "registro $pv, en disco $($real.Name)"
-if ($Scenario -ne "clean" -and $real -and $pv -ne $real.Name) {
+if ($Scenario -eq "nowebview") {
+    # Un Windows 10 sin WebView2: el instalador tiene que ponerlo.
+    Remove-Item "$update\Clients\$guid", "$update\ClientState\$guid" -Recurse -Force
+} elseif ($real -and $pv -ne $real.Name) {
     Set-ItemProperty "$update\Clients\$guid" pv $real.Name
     Set-ItemProperty "$update\ClientState\$guid" EBWebView $real.FullName
 }
