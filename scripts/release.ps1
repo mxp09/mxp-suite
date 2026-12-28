@@ -47,6 +47,8 @@ Copy-Item "vendor\bin\*" "$App\bin" -Recurse
 Copy-Item "installer\licencias" "$App\licencias" -Recurse
 Copy-Item "LICENSE.md" "$App\licencias\MXP-PolyForm-Shield-1.0.0.md"
 Copy-Item "NOTICE" "$App\licencias\MXP-NOTICE.txt"
+python "$PSScriptRoot\licenses.py" "$App\licencias\LIBRERIAS.txt"
+if ($LASTEXITCODE -ne 0) { throw "No se pudieron reunir los avisos de las librerías" }
 
 Step "Comprobando dependencias de DLL"
 & "$PSScriptRoot\check-deps.ps1" -Paths $App

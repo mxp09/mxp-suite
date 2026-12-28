@@ -14,4 +14,6 @@ Modelos de transcripción (se descargan aparte, solo si los eliges):
 Cohere Transcribe 2   Apache 2.0   https://huggingface.co/cstr
 Whisper               MIT          https://huggingface.co/ggerganov/whisper.cpp
 
+Librerías incluidas en los programas: LIBRERIAS.txt, en esta carpeta.
+
 Iconos: Tabler Icons (MIT), https://tabler.io/icons
