@@ -16,7 +16,7 @@
 ### Pensada para no estorbar
 - Tu original no se toca, y puedes deshacer cada resultado.
 - En reposo no gasta procesador y ocupa unos 20 MB de memoria. Si trabaja, cede el paso a lo que estés haciendo.
-- Funciona con varios archivos a la vez, solo con el teclado y con el Narrador de Windows. Tiene un modo sencillo con menos opciones y letra grande.
+- Funciona con varios archivos a la vez y también solo con el teclado. Tiene un modo sencillo con menos opciones y letra grande, y con un lector de pantalla abierto usa un menú normal de Windows.
 - También puedes añadirla al clic derecho: en Windows 11 sale en «Mostrar más opciones».
 
 ### El instalador
