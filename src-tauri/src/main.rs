@@ -2,21 +2,27 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
-mod download;
 mod jobs;
-mod logs;
-mod media;
-mod net;
-mod paths;
-mod platform;
-mod proc;
-mod selftest;
-mod store;
-mod tools;
-mod transcribe;
-mod update;
+
+// El motor vive en ..\core, compartido con MXP Rueda.
+use mxp_core::{download, logs, media, paths, platform, proc, selftest, store, tools, transcribe, update};
+
+// Las dos versiones van siempre juntas: el motor busca actualizaciones con la suya.
+const _: () = {
+    let (a, b) = (env!("CARGO_PKG_VERSION").as_bytes(), mxp_core::VERSION.as_bytes());
+    assert!(a.len() == b.len(), "core y src-tauri tienen versiones distintas");
+    let mut i = 0;
+    while i < a.len() {
+        assert!(a[i] == b[i], "core y src-tauri tienen versiones distintas");
+        i += 1;
+    }
+};
 
 use tauri::Manager;
+
+fn webview2() -> Option<String> {
+    tauri::webview_version().ok()
+}
 
 fn main() {
     platform::init_process();
@@ -26,7 +32,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--self-test") {
         platform::attach_parent_console();
-        std::process::exit(selftest::run_cli(&args));
+        std::process::exit(selftest::run_cli(&args, Some(webview2)));
     }
 
     if args.iter().any(|a| a == "--has-webview2") {
@@ -34,7 +40,7 @@ fn main() {
     }
 
     // Sin WebView2 Tauri no puede abrir la ventana: mejor un mensaje claro que un cierre mudo.
-    if let Err(e) = platform::webview2_version() {
+    if let Err(e) = platform::webview2_version(webview2) {
         tracing::error!("WebView2: {e}");
         platform::fatal_message(
             "MXP Suite necesita Microsoft Edge WebView2",

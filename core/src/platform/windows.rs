@@ -59,10 +59,10 @@ fn webview2_registered() -> bool {
 /// La versión de WebView2 que de verdad se puede abrir ahora. El registro no
 /// basta: mientras Edge se actualiza dice que está, pero sus archivos no, y la
 /// ventana fallaba. Si es eso, se espera a que termine (90 s como mucho).
-pub fn webview2_version() -> Result<String, String> {
+pub fn webview2_version(probe: fn() -> Option<String>) -> Result<String, String> {
     let start = std::time::Instant::now();
     loop {
-        if let Ok(v) = tauri::webview_version() {
+        if let Some(v) = probe() {
             return Ok(v);
         }
         if !webview2_registered() {
@@ -108,11 +108,17 @@ pub fn known_downloads_dir() -> Option<PathBuf> {
     }
 }
 
+/// Con esto, los procesos ceden el procesador a lo que estés usando. Lo activa
+/// MXP Rueda, que trabaja mientras haces otra cosa.
+pub static GENTLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Lanza un proceso sin abrir ventana de consola.
 pub fn hide_console(cmd: &mut std::process::Command) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    const BELOW_NORMAL: u32 = 0x4000;
+    let gentle = GENTLE.load(std::sync::atomic::Ordering::Relaxed);
+    cmd.creation_flags(CREATE_NO_WINDOW | if gentle { BELOW_NORMAL } else { 0 });
 }
 
 /// Traduce los códigos de salida de Windows que significan "no pudo ni arrancar".

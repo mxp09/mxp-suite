@@ -13,12 +13,13 @@
 ; ============================================================================
 
 #ifndef AppVersion
-  #define AppVersion "5.0.0"
+  #define AppVersion "5.1.0"
 #endif
 
 #define AppName      "MXP Suite"
 #define AppPublisher "MXP Productions"
 #define AppExeName   "MXP Suite.exe"
+#define RuedaExe     "MXP Rueda.exe"
 ; MISMO AppId que la 3.x: así cada versión se instala encima y la sustituye.
 #define AppId        "{{8F2A6C41-3D7E-4B92-A5C8-1E9D4F7B2A63}"
 #define HFBase       "https://huggingface.co/"
@@ -49,7 +50,7 @@ RestartApplications=no
 OutputDir=..\dist\installer
 OutputBaseFilename=MXP_Downloader_Setup_v{#AppVersion}
 SetupIconFile=..\src-tauri\icons\icon.ico
-UninstallDisplayIcon={app}\{#AppExeName}
+UninstallDisplayIcon={uninstallexe}
 UninstallDisplayName={#AppName}
 Compression=lzma2/max
 SolidCompression=yes
@@ -62,8 +63,17 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 [Messages]
 spanish.WinVersionTooLowError=MXP Suite necesita Windows 10 (versión 1809) o Windows 11, de 64 bits.
 
+[Types]
+Name: "custom"; Description: "Elegir"; Flags: iscustom
+
+[Components]
+; Las herramientas (bin\) son comunes y van siempre. En la 5.0 no había casillas:
+; al actualizar desde ella salen las dos marcadas.
+Name: "suite"; Description: "MXP Suite: la aplicación completa"; Types: custom
+Name: "rueda"; Description: "MXP Rueda: accesos rápidos desde el Explorador"; Types: custom
+
 [Tasks]
-Name: "desktopicon"; Description: "Crear un acceso directo en el escritorio"; GroupDescription: "Accesos directos:"
+Name: "desktopicon"; Description: "Crear un acceso directo en el escritorio"; GroupDescription: "Accesos directos:"; Components: suite
 
 [InstallDelete]
 ; Restos de la 3.x (Python empaquetado): ocupan ~200 MB y ya no se usan.
@@ -81,18 +91,36 @@ Type: files; Name: "{userdesktop}\MXP Downloader.lnk"
 Type: files; Name: "{userprograms}\MXP Downloader\MXP Downloader.lnk"
 Type: files; Name: "{userprograms}\MXP Downloader\Desinstalar MXP Downloader.lnk"
 Type: dirifempty; Name: "{userprograms}\MXP Downloader"
+; Lo que se desmarca al volver a instalar, se quita. (Al final: las
+; comprobaciones de arriba miran si estos exe existen.)
+Type: files; Name: "{app}\{#AppExeName}"; Components: not suite
+Type: files; Name: "{group}\{#AppName}.lnk"; Components: not suite
+Type: files; Name: "{autodesktop}\{#AppName}.lnk"; Components: not suite
+Type: files; Name: "{app}\{#RuedaExe}"; Components: not rueda
+Type: files; Name: "{group}\MXP Rueda.lnk"; Components: not rueda
 
 [Files]
-Source: "..\dist\app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\app\*"; Excludes: "\{#AppExeName},\{#RuedaExe}"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\app\{#AppExeName}"; DestDir: "{app}"; Flags: ignoreversion; Components: suite
+Source: "..\dist\app\{#RuedaExe}"; DestDir: "{app}"; Flags: ignoreversion; Components: rueda
 Source: "..\vendor\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall dontcopy
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; AppUserModelID: "tech.mxpsuite.app"
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"; AppUserModelID: "tech.mxpsuite.app"; Components: suite
+Name: "{group}\MXP Rueda"; Filename: "{app}\{#RuedaExe}"; Components: rueda
 Name: "{group}\Desinstalar {#AppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon; AppUserModelID: "tech.mxpsuite.app"
 
 [Run]
-Filename: "{app}\{#AppExeName}"; Description: "Abrir {#AppName}"; Flags: nowait postinstall skipifsilent; Check: InstallSucceeded
+Filename: "{app}\{#AppExeName}"; Description: "Abrir {#AppName}"; Flags: nowait postinstall skipifsilent; Components: suite; Check: InstallSucceeded
+; La primera vez se presenta y pregunta si debe arrancar con Windows.
+Filename: "{app}\{#RuedaExe}"; Description: "Abrir MXP Rueda"; Flags: nowait postinstall skipifsilent; Components: rueda; Check: InstallSucceeded
+; Actualización en silencio: si estaba en marcha, vuelve a estarlo.
+Filename: "{app}\{#RuedaExe}"; Flags: nowait skipifnotsilent; Components: rueda; Check: RestartRueda
+
+[UninstallRun]
+; Se cierra y quita su arranque con Windows y su clic derecho.
+Filename: "{app}\{#RuedaExe}"; Parameters: "--desinstalar"; RunOnceId: "Rueda"; Flags: skipifdoesntexist; Components: rueda
 
 [UninstallDelete]
 ; Inno ya quita lo que instaló. Aquí solo las subcarpetas que son nuestras
@@ -114,6 +142,7 @@ var
   ModelSizes: array[0..2] of Int64;
   ModelAllLast, ModelChanging, InstallAborted: Boolean;
   Problems: String;
+  RuedaWasRunning: Boolean;
 
 function IsLegacy3: Boolean;
 begin
@@ -122,7 +151,42 @@ end;
 
 function IsUpgrade4: Boolean;
 begin
-  Result := FileExists(ExpandConstant('{app}\{#AppExeName}'));
+  Result := FileExists(ExpandConstant('{app}\{#AppExeName}')) or FileExists(ExpandConstant('{app}\{#RuedaExe}'));
+end;
+
+// El programa que hace la autoprueba: la Suite o, si no se eligió, la Rueda.
+function MainExe: String;
+begin
+  if WizardIsComponentSelected('suite') then Result := ExpandConstant('{app}\{#AppExeName}')
+  else Result := ExpandConstant('{app}\{#RuedaExe}');
+end;
+
+function NothingSelected: Boolean;
+begin
+  Result := not WizardIsComponentSelected('suite') and not WizardIsComponentSelected('rueda');
+end;
+
+// Antes de tocar archivos: la Rueda abierta se cierra, y si se ha desmarcado
+// quita también su arranque con Windows y su clic derecho.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
+  Exe, Param: String;
+begin
+  Result := '';
+  if NothingSelected then
+  begin
+    Result := 'Elige al menos uno: MXP Suite o MXP Rueda.';
+    exit;
+  end;
+  RuedaWasRunning := FindWindowByClassName('MXP_Rueda') <> 0;
+  Exe := ExpandConstant('{app}\{#RuedaExe}');
+  if FileExists(Exe) then
+  begin
+    if WizardIsComponentSelected('rueda') then Param := '--salir' else Param := '--desinstalar';
+    if not Exec(Exe, Param, '', SW_HIDE, ewWaitUntilTerminated, Code) then
+      Log('No se pudo cerrar MXP Rueda: ' + SysErrorMessage(Code));
+  end;
 end;
 
 procedure SetModel(I: Integer; Repo, FileName, Sha, Name: String; Size: Int64);
@@ -221,6 +285,12 @@ var
   Free, Total: Int64;
 begin
   Result := True;
+  if (CurPageID = wpSelectComponents) and NothingSelected then
+  begin
+    MsgBox('Elige al menos uno: MXP Suite o MXP Rueda.', mbInformation, MB_OK);
+    Result := False;
+  end;
+
   if CurPageID = ModelPage.ID then
   begin
     if GetSpaceOnDisk64(ExpandConstant('{userappdata}'), Free, Total) and (Free < SelectedModelBytes + 500000000) then
@@ -290,7 +360,9 @@ begin
 
     // WebView2: Windows 11 lo trae. Si falta o está roto, se instala ahora (por
     // usuario, sin admin). Lo mira la propia app: el registro a veces miente.
-    if not Exec(ExpandConstant('{app}\{#AppExeName}'), '--has-webview2', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+    // La Rueda sola no lo necesita.
+    if WizardIsComponentSelected('suite') and
+       (not Exec(ExpandConstant('{app}\{#AppExeName}'), '--has-webview2', '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0)) then
     begin
       WizardForm.StatusLabel.Caption := 'Instalando Microsoft Edge WebView2...';
       ExtractTemporaryFile('MicrosoftEdgeWebview2Setup.exe');
@@ -303,7 +375,7 @@ begin
     Summary := ExpandConstant('{tmp}\selftest.txt');
     repeat
       DeleteFile(Summary);
-      Ok := Exec(ExpandConstant('{app}\{#AppExeName}'), '--self-test --summary "' + Summary + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+      Ok := Exec(MainExe, '--self-test --summary "' + Summary + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
       if Ok then Problems := '' else Problems := ReadSummary(Summary);
     // En silencioso no hay a quién preguntar: un intento y se informa.
     until Ok or WizardSilent or (MsgBox('Hay componentes que no funcionan en este PC:' + #13#10#13#10 + Problems + #13#10 +
@@ -331,4 +403,9 @@ end;
 function InstallSucceeded: Boolean;
 begin
   Result := not InstallAborted;
+end;
+
+function RestartRueda: Boolean;
+begin
+  Result := RuedaWasRunning and not InstallAborted;
 end;

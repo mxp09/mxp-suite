@@ -2484,8 +2484,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
-name = "mxp-suite"
-version = "5.0.0"
+name = "mxp-core"
+version = "5.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2496,6 +2496,22 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "ureq",
+ "wait-timeout",
+ "windows-sys 0.59.0",
+ "winreg 0.55.0",
+]
+
+[[package]]
+name = "mxp-suite"
+version = "5.1.0"
+dependencies = [
+ "mxp-core",
+ "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-clipboard-manager",
@@ -2504,10 +2520,6 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "tracing",
- "tracing-appender",
- "tracing-subscriber",
- "ureq",
- "wait-timeout",
  "windows-sys 0.59.0",
  "winreg 0.55.0",
 ]

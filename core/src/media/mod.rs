@@ -3,6 +3,7 @@
 //! Regla principal: si no hace falta recodificar, no se recodifica. Copiar es
 //! unas 20 veces más rápido y no pierde calidad.
 
+pub mod extra;
 pub mod gpu;
 
 use std::path::{Path, PathBuf};
@@ -97,14 +98,20 @@ struct Probe {
     duration: f64,
     bytes: u64,
     video: String,
+    /// Códec de la primera pista de sonido; en `sounds`, el de todas.
     audio: String,
+    sounds: Vec<String>,
+    /// Más de 8 bits por color (HDR, cámaras).
+    deep: bool,
+    /// Formato de color exacto ("yuv422p10le"…).
+    pixels: String,
     /// Ancho entre alto, tal como se ve (contando si el móvil lo grabó girado).
     aspect: f64,
 }
 
 fn probe(input: &Path) -> Result<Probe, String> {
     let mut cmd = Command::new(tools::path(Tool::Ffprobe)?);
-    cmd.args(["-v", "error", "-of", "json", "-show_entries", "format=duration,size:stream=codec_type,codec_name,width,height:stream_disposition=attached_pic:stream_side_data=rotation"]).arg(input);
+    cmd.args(["-v", "error", "-of", "json", "-show_entries", "format=duration,size:stream=codec_type,codec_name,pix_fmt,width,height:stream_disposition=attached_pic:stream_side_data=rotation"]).arg(input);
     let mut out = String::new();
     proc::run(&mut cmd, &Cancel::default(), &mut |l| {
         out.push_str(l);
@@ -129,7 +136,9 @@ fn probe(input: &Path) -> Result<Probe, String> {
     if rotated {
         aspect = 1.0 / aspect;
     }
-    Ok(Probe { duration: num("duration"), bytes: num("size") as u64, video: codec(&v), audio: codec(&a), aspect })
+    let sounds = j["streams"].as_array().into_iter().flatten().filter(|s| s["codec_type"] == "audio").map(codec).collect();
+    let deep = v["pix_fmt"].as_str().is_some_and(|f| ["10le", "10be", "12le", "12be", "p010"].iter().any(|x| f.contains(x)));
+    Ok(Probe { sounds, deep, pixels: v["pix_fmt"].as_str().unwrap_or_default().into(), duration: num("duration"), bytes: num("size") as u64, video: codec(&v), audio: codec(&a), aspect })
 }
 
 /// La línea de ffmpeg que de verdad explica el fallo.
@@ -184,7 +193,13 @@ impl Run<'_> {
             // El resto del bloque de progreso son líneas clave=valor sin espacios.
             l.split_once('=').is_some_and(|(k, _)| !k.contains(' '))
         });
-        let r = r.and_then(|e| if e.ok { Ok(()) } else { Err(relevant_error(&e.tail)) });
+        // FFmpeg también dice "bien" cuando no ha escrito nada.
+        let empty = out.metadata().map_or(true, |m| m.len() == 0);
+        let r = r.and_then(|e| match e.ok {
+            true if empty => Err("No salió nada: el archivo está dañado o incompleto.".into()),
+            true => Ok(()),
+            false => Err(relevant_error(&e.tail)),
+        });
         if r.is_err() {
             let _ = std::fs::remove_file(out);
         }
@@ -209,6 +224,9 @@ fn scale(short: u32) -> String {
 /// H.264 no admite medidas impares (capturas de pantalla, recortes…).
 const EVEN: &str = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
 
+/// Lo transparente, en blanco.
+const WHITE: &str = "format=rgba,split[im][x];[x]drawbox=c=white:t=fill:replace=1[bg];[bg][im]overlay=format=rgb,format=rgb24";
+
 /// Calidad (CRF) y tamaño por nivel de compresión.
 fn level_params(level: &str) -> (u32, Option<u32>) {
     match level {
@@ -227,7 +245,7 @@ fn fits(container: &str, wanted: &str, video: &str, audio: &str) -> (bool, bool)
         "webm" => (video == wanted, audio_ok(&["opus", "vorbis"])),
         // MP4 significa "se ve en todas partes": solo H.264 (o HEVC si se pidió).
         "mp4" | "m4v" => (video == wanted, audio_ok(&["aac", "mp3"])),
-        "mov" => (matches!(video, "h264" | "hevc" | "prores"), audio_ok(&["aac", "pcm_s16le", "alac"])),
+        "mov" => (matches!(video, "h264" | "hevc" | "prores"), audio_ok(&["aac", "alac"]) || audio.starts_with("pcm_")),
         _ => (false, false),
     }
 }
@@ -266,6 +284,9 @@ fn video(r: &mut Run, p: &Probe) -> Result<PathBuf, String> {
     if fmt == "gif" {
         return gif(r);
     }
+    // Cortar sin pedir otro formato: tiene que salir lo mismo que entró, con su
+    // códec, sus bits de color y su sonido.
+    let faithful = j.format.is_empty() && j.level == "none" && j.target_mb.is_none() && j.subtitles.is_none();
     let (container, codec) = match fmt.as_str() {
         "mp4 (hevc)" => ("mp4", "hevc"),
         "webm" => ("webm", "vp9"),
@@ -273,6 +294,10 @@ fn video(r: &mut Run, p: &Probe) -> Result<PathBuf, String> {
         c @ ("mkv" | "mov" | "m4v") => (c, "h264"),
         // AVI, WMV, MPG, 3GP… no llevan bien H.264: al comprimir salen en MP4.
         _ => ("mp4", "h264"),
+    };
+    let codec = match p.video.as_str() {
+        c @ ("hevc" | "av1" | "vp9") if faithful && (container != "webm" || c != "hevc") => ["hevc", "av1", "vp9"].into_iter().find(|x| *x == c).unwrap_or(codec),
+        _ => codec,
     };
     let tmp = TempDir::new("subs")?;
     let mut filters = vec![];
@@ -283,7 +308,11 @@ fn video(r: &mut Run, p: &Probe) -> Result<PathBuf, String> {
     let limit = j.target_mb.map(|mb| (mb * 1024.0 * 1024.0) as u64);
     let small_enough = limit.is_none_or(|l| p.bytes > 0 && p.bytes <= l);
     let container = if limit.is_some() { "mp4" } else { container };
-    let (video_fits, audio_fits) = fits(container, codec, &p.video, &p.audio);
+    // Si sale en el mismo contenedor, todo lo que traía cabe por fuerza.
+    let same = faithful && container == src_ext;
+    let video_fits = same || fits(container, codec, &p.video, "").0;
+    // Se copian todas las pistas: tienen que caber todas, no solo la primera.
+    let audio_fits = same || p.sounds.iter().all(|a| fits(container, codec, "", a).1);
     let audio_args = match (audio_fits, container) {
         (true, _) => v(&["-c:a", "copy"]),
         (_, "webm") => v(&["-c:a", "libopus", "-b:a", "128k"]),
@@ -310,7 +339,7 @@ fn video(r: &mut Run, p: &Probe) -> Result<PathBuf, String> {
         match r.ffmpeg(&args, &out) {
             // Copiando solo se puede empezar en un fotograma clave, que puede
             // caer varios segundos antes: si se nota, se recodifica ese trozo.
-            Ok(()) if j.start.is_none() || probe(&out)?.duration <= r.seconds + 0.3 => return Ok(out),
+            Ok(()) if j.start.is_none() || probe(&out)?.duration <= r.seconds + if faithful { 0.1 } else { 0.3 } => return Ok(out),
             Ok(()) => {}
             Err(e) if e == CANCELLED => return Err(e),
             Err(e) => tracing::warn!("No se pudo copiar, se recodifica: {e}"),
@@ -321,16 +350,25 @@ fn video(r: &mut Run, p: &Probe) -> Result<PathBuf, String> {
     }
 
     // 2. Recodificar: gráfica si respondió en la detección; si no, procesador.
-    let (crf, short) = level_params(&j.level);
+    let (crf, short) = if faithful { (17, None) } else { level_params(&j.level) };
     filters.extend(short.map(scale));
     filters.push(EVEN.into());
-    let mut encoders: Vec<&str> = gpu::best_encoder(codec).into_iter().collect();
+    // Las gráficas solo llevan bien 4:2:0 (y 10 bits en HEVC o AV1): lo demás, por procesador.
+    let special = faithful && !matches!((codec, p.pixels.as_str()), (_, "yuv420p" | "yuvj420p" | "") | ("hevc" | "av1", "yuv420p10le"));
+    let mut encoders: Vec<&str> = gpu::best_encoder(codec).filter(|_| !special).into_iter().collect();
     encoders.push(gpu::cpu_encoder(codec));
     let mut last = String::new();
     for enc in encoders {
         let mut args = [r.input(), v(&["-c:v", enc]), gpu::encoder_args(enc, crf)].concat();
-        if codec == "h264" {
+        if special && matches!(codec, "h264" | "hevc") {
+            args.extend(v(&["-pix_fmt", &p.pixels]));
+        } else if codec == "h264" {
             args.extend(v(&["-pix_fmt", "yuv420p"])); // un original de 10 bits no se vería en muchos reproductores
+        } else if faithful && p.deep {
+            args.extend(v(&["-pix_fmt", if enc.starts_with("lib") { "yuv420p10le" } else { "p010le" }]));
+        }
+        if codec == "hevc" && container != "mkv" {
+            args.extend(v(&["-tag:v", "hvc1"])); // sin esta marca no se abre en Apple
         }
         args.extend(["-vf".into(), filters.join(",")]);
         args.extend([audio_args.clone(), tail.clone()].concat());
@@ -379,7 +417,8 @@ fn to_size(r: &mut Run, p: &Probe, limit: u64, filters: Vec<String>, tail: &[Str
             v(&["-c:v", "libx264", "-preset", "faster", "-pix_fmt", "yuv420p", "-vf", &f.join(",")]),
             v(&["-b:v", &format!("{kbps:.0}k"), "-maxrate", &format!("{kbps:.0}k"), "-bufsize", &format!("{:.0}k", kbps * 2.0)]),
             v(&["-c:a", "aac", "-b:a", "96k"]),
-            tail.to_vec(),
+            // Una sola pista: el cálculo cuenta una, y WhatsApp solo reproduce la primera.
+            tail.iter().map(|x| if x == "0:a?" { "0:a:0?".into() } else { x.clone() }).collect(),
         ]
         .concat();
         r.ffmpeg(&args, out)?;
@@ -411,6 +450,13 @@ fn audio(r: &mut Run, p: &Probe) -> Result<PathBuf, String> {
         return Err("Este archivo no tiene sonido.".into());
     }
     let src_ext = j.input.extension().unwrap_or_default().to_string_lossy().to_lowercase();
+    if j.format.is_empty() && j.level == "none" && AUDIO_EXT.contains(&src_ext.as_str()) && src_ext != "alac" {
+        // Solo cortar: el sonido se copia tal cual, con sus bits.
+        let out = r.out("", &src_ext);
+        // FLAC guarda la duración en la cabecera y al copiar quedaría la antigua;
+        // volver a escribirlo no pierde nada.
+        return r.ffmpeg(&[r.input(), v(&["-map", "0:a:0", "-c:a", if src_ext == "flac" { "flac" } else { "copy" }])].concat(), &out).map(|_| out);
+    }
     let fmt = match if j.format.is_empty() { src_ext } else { j.format.to_lowercase() } {
         f if matches!(f.as_str(), "mp3" | "m4a" | "aac" | "ogg" | "opus") => f,
         // Comprimir un WAV o FLAC dejándolo en WAV no lo haría más pequeño.
@@ -426,7 +472,8 @@ fn audio(r: &mut Run, p: &Probe) -> Result<PathBuf, String> {
         "extreme" => 96,
         _ => 320,
     };
-    let same = matches!((fmt.as_str(), p.audio.as_str()), ("mp3", "mp3") | ("m4a" | "aac", "aac") | ("opus" | "ogg", "opus") | ("flac", "flac"));
+    let same = matches!((fmt.as_str(), p.audio.as_str()), ("mp3", "mp3") | ("m4a" | "aac", "aac") | ("opus" | "ogg", "opus") | ("flac", "flac"))
+        && !(fmt == "flac" && (j.start.is_some() || j.end.is_some()));
     let codec = if same && j.level == "none" {
         v(&["-c:a", "copy"])
     } else {
@@ -474,7 +521,7 @@ fn image(r: &mut Run) -> Result<PathBuf, String> {
     }
     if matches!(fmt.as_str(), "jpg" | "bmp") && matches!(src_ext.as_str(), "png" | "webp" | "avif" | "gif" | "tif" | "tiff") {
         // Lo transparente queda blanco: JPG no tiene transparencia y salía negro.
-        filters.push("format=rgba,split[im][x];[x]drawbox=c=white:t=fill:replace=1[bg];[bg][im]overlay=format=rgb,format=rgb24".into());
+        filters.push(WHITE.into());
     }
     if !(animated && fmt == "webp") {
         args.extend(v(&["-frames:v", "1"]));
@@ -611,6 +658,36 @@ mod ffmpeg_tests {
         let silent = make(&dir, "mudo.mp4", "-f lavfi -i testsrc=s=640x360:d=3 -c:v libx264");
         go(&silent, serde_json::json!({"format": "webm"}));
         assert!(process(&job(&silent, serde_json::json!({"format": "mp3"})), &Cancel::default(), &mut |_| {}).unwrap_err().contains("sonido"));
+
+        // Cortar deja lo mismo que entró: códec, 10 bits, todas las pistas y PCM de 24.
+        let look = |f: &Path| { let p = probe(f).unwrap(); (p.video, p.deep, p.sounds, (p.duration * 10.0).round() / 10.0) };
+        let cut = serde_json::json!({"start": 1.3, "end": 3.3});
+        let deep = make(&dir, "hdr.mp4", "-f lavfi -i testsrc2=s=320x180:d=5 -f lavfi -i sine=d=5 -map 0 -map 1 -map 1 -c:v libx265 -x265-params log-level=error -pix_fmt yuv420p10le -c:a aac -shortest");
+        assert_eq!(look(&go(&deep, cut.clone())), ("hevc".into(), true, vec!["aac".into(); 2], 2.0));
+        let prores = make(&dir, "camara.mov", "-f lavfi -i testsrc2=s=320x180:d=5 -f lavfi -i sine=d=5 -c:v prores_ks -c:a pcm_s24le -shortest");
+        assert_eq!(look(&go(&prores, cut.clone())), ("prores".into(), true, vec!["pcm_s24le".into()], 2.0));
+        // Cámaras y editores: 4:2:2 de 10 bits aunque haya que recodificar, DNxHR y PCM en MP4.
+        for (name, args, video, sound) in [
+            ("422.mp4", "-c:v libx264 -pix_fmt yuv422p10le -g 250 -c:a aac", "h264 yuv422p10le", "aac"),
+            ("422h.mp4", "-c:v libx265 -x265-params log-level=error:keyint=250 -pix_fmt yuv422p10le -c:a aac", "hevc yuv422p10le", "aac"),
+            ("dnx.mov", "-c:v dnxhd -profile:v dnxhr_hq -pix_fmt yuv422p -c:a pcm_s24le", "dnxhd yuv422p", "pcm_s24le"),
+            ("pcm.mp4", "-c:v libx264 -pix_fmt yuv420p -g 250 -c:a pcm_s16le", "h264 yuv420p", "pcm_s16le"),
+        ] {
+            let f = make(&dir, name, &format!("-f lavfi -i testsrc2=s=320x180:d=5 -f lavfi -i sine=d=5 {args} -shortest"));
+            let p = probe(&go(&f, cut.clone())).unwrap();
+            assert_eq!((format!("{} {}", p.video, p.pixels), p.audio, (p.duration * 10.0).round() / 10.0), (video.into(), sound.into(), 2.0), "{name}");
+        }
+        for (name, codec) in [("estudio.wav", "pcm_s24le"), ("mac.aiff", "pcm_s24be"), ("voz.flac", "flac")] {
+            let f = make(&dir, name, &format!("-f lavfi -i sine=d=5 -c:a {codec}"));
+            let out = go(&f, cut.clone());
+            assert_eq!((out.extension(), look(&out).2, look(&out).3), (f.extension(), vec![codec.to_string()], 2.0), "{name}");
+        }
+        // Cuatro pistas (OBS) que no caben juntas, y una segunda que MP4 no admite.
+        let obs = make(&dir, "obs.mkv", "-f lavfi -i testsrc2=s=640x360:d=60 -f lavfi -i sine=d=60 -map 0 -map 1 -map 1 -map 1 -map 1 -c:v libx264 -b:v 3000k -c:a aac -b:a 160k -shortest");
+        let sent = go(&obs, serde_json::json!({"target_mb": 2.0}));
+        assert!(sent.metadata().unwrap().len() <= 2 << 20 && look(&sent).2.len() == 1);
+        let mixed = make(&dir, "mezcla.mkv", "-f lavfi -i testsrc2=s=320x180:d=3 -f lavfi -i sine=d=3 -map 0 -map 1 -map 1 -c:v libx264 -c:a:0 aac -c:a:1 pcm_s16le -shortest");
+        assert_eq!(look(&go(&mixed, serde_json::json!({"format": "mp4"}))).2, ["aac", "aac"]);
 
         // Medidas impares, solo sonido en un MP4 y subtítulos de MP4 a MKV.
         let odd = make(&dir, "impar.webm", "-f lavfi -i testsrc=s=641x481:d=3 -c:v libvpx-vp9");

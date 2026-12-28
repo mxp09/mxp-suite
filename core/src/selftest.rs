@@ -122,7 +122,8 @@ fn transcribe_check(dir: &Path) -> Result<String, String> {
     Ok(format!("{} palabras en {:.0} s con {} (idioma: {})", t.words.len(), t0.elapsed().as_secs_f64(), model.name, t.language))
 }
 
-pub fn run(full: bool) -> Report {
+/// `webview2`: solo MXP Suite lo necesita; MXP Rueda pasa `None`.
+pub fn run(full: bool, webview2: Option<fn() -> Option<String>>) -> Report {
     let mut checks = Vec::new();
 
     let (os, build) = platform::os_version();
@@ -137,12 +138,9 @@ pub fn run(full: bool) -> Report {
         },
     ));
     checks.push(check("cpu", "Procesador", false, Ok(cpu_features())));
-    checks.push(check(
-        "webview2",
-        "Microsoft Edge WebView2",
-        true,
-        platform::webview2_version().map(|v| format!("versión {v}")),
-    ));
+    if let Some(probe) = webview2 {
+        checks.push(check("webview2", "Microsoft Edge WebView2", true, platform::webview2_version(probe).map(|v| format!("versión {v}"))));
+    }
     checks.push(check("data-dir", "Carpeta de datos", true, writable(&paths::app_data_dir())));
     checks.push(check("downloads-dir", "Carpeta de descargas", true, writable(&paths::default_download_dir())));
 
@@ -163,8 +161,8 @@ pub fn run(full: bool) -> Report {
     Report { ok, version: env!("CARGO_PKG_VERSION"), checks }
 }
 
-pub fn run_cli(args: &[String]) -> i32 {
-    let report = run(args.iter().any(|a| a == "--full"));
+pub fn run_cli(args: &[String], webview2: Option<fn() -> Option<String>>) -> i32 {
+    let report = run(args.iter().any(|a| a == "--full"), webview2);
     for c in &report.checks {
         let mark = if c.ok { "OK  " } else if c.essential { "FALLA" } else { "aviso" };
         println!("[{mark}] {}: {}", c.label, c.detail);

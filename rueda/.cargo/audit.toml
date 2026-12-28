@@ -1,0 +1,10 @@
+# Avisos revisados el 2026-12-24 que no afectan a la app:
+#  - lopdf y zip fallan al ABRIR archivos PDF/ZIP maliciosos. La app solo los
+#    crea (exportar transcripciones a PDF y DOCX); nunca abre uno ajeno.
+# Quitar cuando genpdf y docx-rs publiquen versión con las corregidas.
+[advisories]
+ignore = [
+  "RUSTSEC-2026-0187",
+  "RUSTSEC-2026-0367", "RUSTSEC-2026-0368", "RUSTSEC-2026-0369", "RUSTSEC-2026-0429",
+  "RUSTSEC-2026-0545", "RUSTSEC-2026-0546", "RUSTSEC-2026-0547", "RUSTSEC-2026-0548",
+]

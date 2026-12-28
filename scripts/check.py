@@ -13,7 +13,6 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CARGO_DIR = ROOT / "src-tauri"
 
 
 def run(name, cmd, cwd=ROOT):
@@ -28,15 +27,16 @@ def run(name, cmd, cwd=ROOT):
 
 
 def cargo_checks():
-    """En serie: comparten el bloqueo de target/."""
-    results = [
-        run("cargo test", ["cargo", "test"], CARGO_DIR),
-        run("cargo clippy", ["cargo", "clippy", "--all-targets", "--", "-D", "warnings"], CARGO_DIR),
-    ]
-    if shutil.which("cargo-audit"):
-        results.append(run("cargo audit", ["cargo", "audit"], CARGO_DIR))
-    else:
-        results.append(("cargo audit", "--", "no instalado", ""))
+    """En serie, para no saturar el PC: motor, Suite y Rueda."""
+    results = []
+    for name in ("core", "src-tauri", "rueda"):
+        folder = ROOT / name
+        results.append(run(f"cargo test {name}", ["cargo", "test"], folder))
+        results.append(run(f"cargo clippy {name}", ["cargo", "clippy", "--all-targets", "--", "-D", "warnings"], folder))
+        if shutil.which("cargo-audit"):
+            results.append(run(f"cargo audit {name}", ["cargo", "audit"], folder))
+        else:
+            results.append((f"cargo audit {name}", "--", "no instalado", ""))
     return results
 
 

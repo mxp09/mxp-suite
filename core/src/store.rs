@@ -16,6 +16,14 @@ const HISTORY_LIMIT: usize = 500;
 // simultáneas pisaban entradas (bug real de la 3.x).
 static LOCK: Mutex<()> = Mutex::new(());
 
+/// El mismo cerrojo, pero también entre MXP Suite y MXP Rueda: son dos programas
+/// que escriben el mismo historial. Windows lo suelta solo si uno se cierra.
+fn guard() -> (std::sync::MutexGuard<'static, ()>, Option<std::fs::File>) {
+    let g = LOCK.lock().unwrap();
+    let f = std::fs::File::create(paths::app_data_dir().join("store.lock")).ok().filter(|f| f.lock().is_ok());
+    (g, f)
+}
+
 pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
@@ -47,7 +55,7 @@ pub fn load_settings() -> Value {
 }
 
 pub fn save_settings(v: &Value) {
-    let _g = LOCK.lock().unwrap();
+    let _g = guard();
     if let Err(e) = write_json(&settings_path(), v) {
         tracing::warn!("No se pudieron guardar los ajustes: {e}");
     }
@@ -69,7 +77,7 @@ pub fn history() -> Vec<HistoryEntry> {
 }
 
 pub fn add_history(title: &str, url: &str, format: &str, file: &Path) {
-    let _g = LOCK.lock().unwrap();
+    let _g = guard();
     let mut list = history();
     list.insert(0, HistoryEntry {
         title: title.into(),
@@ -83,6 +91,6 @@ pub fn add_history(title: &str, url: &str, format: &str, file: &Path) {
 }
 
 pub fn clear_history() {
-    let _g = LOCK.lock().unwrap();
+    let _g = guard();
     let _ = write_json(&history_path(), &Vec::<HistoryEntry>::new());
 }
