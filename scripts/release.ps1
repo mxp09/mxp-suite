@@ -45,6 +45,8 @@ Copy-Item "src-tauri\target\release\mxp-suite.exe" "$App\MXP Suite.exe"
 Copy-Item "rueda\target\release\mxp-rueda.exe" "$App\MXP Rueda.exe"
 Copy-Item "vendor\bin\*" "$App\bin" -Recurse
 Copy-Item "installer\licencias" "$App\licencias" -Recurse
+Copy-Item "LICENSE.md" "$App\licencias\MXP-PolyForm-Shield-1.0.0.md"
+Copy-Item "NOTICE" "$App\licencias\MXP-NOTICE.txt"
 
 Step "Comprobando dependencias de DLL"
 & "$PSScriptRoot\check-deps.ps1" -Paths $App

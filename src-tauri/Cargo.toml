@@ -3,6 +3,7 @@ name = "mxp-suite"
 version = "5.1.0"
 edition = "2021"
 description = "MXP Suite: descarga, transcribe, convierte y comprime video y audio."
+license-file = "../LICENSE.md"
 publish = false
 
 [[bin]]

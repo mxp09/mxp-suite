@@ -1,4 +1,7 @@
-MXP Suite usa estos programas libres. Van sin modificar, como programas
+MXP Suite y MXP Rueda son de MXP y se ofrecen con la licencia PolyForm
+Shield 1.0.0 (MXP-PolyForm-Shield-1.0.0.md, en esta carpeta).
+
+Además usan estos programas libres. Van sin modificar, como programas
 aparte, y su código fuente está en la dirección de cada uno.
 
 FFmpeg       GPL 3        https://ffmpeg.org  (compilación: https://github.com/BtbN/FFmpeg-Builds)

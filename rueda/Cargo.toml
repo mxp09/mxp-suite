@@ -3,6 +3,7 @@ name = "mxp-rueda"
 version = "5.1.0"
 edition = "2021"
 description = "MXP Rueda: acciones rápidas sobre archivos desde el Explorador."
+license-file = "../LICENSE.md"
 publish = false
 
 [workspace]

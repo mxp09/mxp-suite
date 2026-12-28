@@ -4,6 +4,7 @@ name = "mxp-core"
 version = "5.1.0"
 edition = "2021"
 description = "Motor común de MXP Suite y MXP Rueda: descargar, transcribir, convertir y comprimir."
+license-file = "../LICENSE.md"
 publish = false
 
 [dependencies]
