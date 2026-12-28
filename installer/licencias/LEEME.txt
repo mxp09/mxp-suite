@@ -1,4 +1,4 @@
-MXP Suite y MXP Rueda son de MXP y se ofrecen con la licencia PolyForm
+MXP Suite y MXP Rueda son de MXP Suite y se ofrecen con la licencia PolyForm
 Shield 1.0.0 (MXP-PolyForm-Shield-1.0.0.md, en esta carpeta).
 
 Además usan estos programas libres. Van sin modificar, como programas
